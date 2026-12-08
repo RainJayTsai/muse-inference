@@ -13,7 +13,7 @@ env:
 jobs:
   build:
     name: Build darwin-arm64
-    runs-on: [self-hosted, macOS, ARM64, "muse-glimmer-${{ github.run_id }}"]
+    runs-on: [self-hosted, macOS, ARM64, "muse-inference-${{ github.run_id }}"]
     timeout-minutes: 60
     permissions:
       contents: read
@@ -38,7 +38,7 @@ jobs:
           subject-path: dist/*.whl
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: muse-glimmer-${{ env.RELEASE_PLATFORM }}
+          name: muse-inference-${{ env.RELEASE_PLATFORM }}
           path: |
             dist/*.whl
             dist/release.json
@@ -48,7 +48,7 @@ jobs:
   test:
     name: Test darwin-arm64 (Python ${{ matrix.python }})
     needs: build
-    runs-on: [self-hosted, macOS, ARM64, "muse-glimmer-${{ github.run_id }}"]
+    runs-on: [self-hosted, macOS, ARM64, "muse-inference-${{ github.run_id }}"]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -64,7 +64,7 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: muse-glimmer-${{ env.RELEASE_PLATFORM }}
+          name: muse-inference-${{ env.RELEASE_PLATFORM }}
           path: dist
       - name: Verify binary-only installation
         run: python packaging/check_wheel.py --install dist/*.whl

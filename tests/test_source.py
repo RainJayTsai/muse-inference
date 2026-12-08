@@ -170,7 +170,7 @@ def test_sdist_roundtrip_without_git(acquisition, tmp_path, offline_cuda):
         "models.yaml",
     ]:
         shutil.copy2(root / name, module.ROOT / name)
-    for name in ["packaging", "build_backend", "python", "tokenizer"]:
+    for name in ["packaging", "build_backend", "python", "tokenizers"]:
         shutil.copytree(
             root / name,
             module.ROOT / name,

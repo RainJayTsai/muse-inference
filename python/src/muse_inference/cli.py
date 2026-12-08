@@ -5,20 +5,20 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import Settings, load_defaults, load_settings
+from .config import Settings, config_overrides, load_defaults, load_settings
 
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 
 
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
-        prog="muse-glimmer", description="Serve Muse Glimmer locally",
+        prog="muse-inference", description="Run Meta’s Muse models locally",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Quickstart:
-  muse-glimmer pull 1.0
-  muse-glimmer serve
+  muse-inference pull glimmer_1_0
+  muse-inference serve
 
-Run muse-glimmer pull --help or muse-glimmer serve --help for options.""",
+Run muse-inference pull --help or muse-inference serve --help for options.""",
     )
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command")
@@ -28,19 +28,20 @@ Run muse-glimmer pull --help or muse-glimmer serve --help for options.""",
         description="Select the model for the next serve. Complete downloads are reused offline.\n"
         "A running server keeps its current model until restarted.",
         epilog="""Examples:
-  muse-glimmer pull --list
-  muse-glimmer pull 1.0
-  muse-glimmer pull 1.0 --variant <folder-name>
-  muse-glimmer pull 1.0 --force
-  muse-glimmer pull --remove
-  muse-glimmer pull 1.0 --variant <folder-name> --remove""",
+  muse-inference pull --list
+  muse-inference pull glimmer
+  muse-inference pull glimmer_1_0
+  muse-inference pull glimmer_1_0 --variant <folder-name>
+  muse-inference pull glimmer_1_0 --force
+  muse-inference pull --remove
+  muse-inference pull glimmer_1_0 --variant <folder-name> --remove""",
     )
     command.add_argument(
-        "model_version", nargs="?", help="Model version from --list (e.g. 1.0); optional filter for --list"
+        "model_name", nargs="?", help="Model name or family alias from --list (e.g. glimmer_1_0 or glimmer)"
     )
     command.add_argument(
         "--variant",
-        help="Checkpoint folder name; defaults to the model version's preferred variant",
+        help="Checkpoint folder name; defaults to the model's preferred variant",
     )
     actions = command.add_mutually_exclusive_group()
     actions.add_argument(
@@ -48,11 +49,11 @@ Run muse-glimmer pull --help or muse-glimmer serve --help for options.""",
     )
     actions.add_argument(
         "--list", action="store_true",
-        help="List model versions, download status, and local artifact locations",
+        help="List models, download status, and local artifact locations",
     )
     actions.add_argument(
         "--remove", action="store_true",
-        help="Delete the specified download, or the selected model when no version is given",
+        help="Delete the specified download, or the selected model when no model name is given",
     )
     # Help must remain usable even when the serving defaults need repair.
     try:
@@ -69,15 +70,15 @@ Run muse-glimmer pull --help or muse-glimmer serve --help for options.""",
         "serve", help="Start the local server",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Serve the selected model, or a local model supplied with --model.\n"
-        "Scripts reuse a running Glimmer at the configured address. A server started for a script\n"
+        "Scripts can reuse a running muse-inference server when no model path is specified. A server started for a script\n"
         "or client stops when it exits. Stop a standalone server with Ctrl+C.",
         epilog="""Examples:
-  muse-glimmer serve
-  muse-glimmer serve opencode
-  muse-glimmer serve foo.py
-  muse-glimmer serve --port 8001 foo.py -- --count 3
-  muse-glimmer serve --model /path/to/model.pte --no-dflash
-  muse-glimmer serve --config ./config.toml --port 8001
+  muse-inference serve
+  muse-inference serve opencode
+  muse-inference serve foo.py
+  muse-inference serve --port 8001 foo.py -- --count 3
+  muse-inference serve --model /path/to/model.pte --no-dflash
+  muse-inference serve --config ./config.toml --port 8001
 
 Shown defaults come from default_config.toml. CLI flags override --config settings;
 both override the selected model's defaults. Temperature and max_tokens are set
@@ -125,10 +126,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "pull":
         if args.list and args.variant is not None:
             root.error("--variant cannot be used with --list")
-        if args.remove and args.variant is not None and args.model_version is None:
-            root.error("--variant requires a model version")
-        if not (args.list or args.remove) and args.model_version is None:
-            root.error("a model version is required; use pull --list to see available models")
+        if args.remove and args.variant is not None and args.model_name is None:
+            root.error("--variant requires a model name")
+        if not (args.list or args.remove) and args.model_name is None:
+            root.error("a model name is required; use pull --list to see available models")
     script = None
     if args.command == "serve":
         target = args.target or args.launch
@@ -144,28 +145,32 @@ def main(argv: list[str] | None = None) -> int:
             from .terminal import print_path
 
             if args.list:
-                list_models(args.model_version)
+                list_models(args.model_name)
                 return 0
             if args.remove:
-                model = remove_model(args.model_version, args.variant)
+                model = remove_model(args.model_name, args.variant)
                 if model is not None:
                     print(f"Removed artifact: {model.name}")
                     print_path(model)
                 return 0
-            model = pull(args.model_version, args.variant, force=args.force)
+            model = pull(args.model_name, args.variant, force=args.force)
             print(f"Selected artifact: {model.name}")
             print_path(model)
-            print("Run muse-glimmer serve to start serving.")
+            print("Run muse-inference serve to start serving.")
             return 0
 
         from .runtime import check_platform, resolve_model, serve
 
-        values = {key: value for key, value in vars(args).items() if key in Settings.model_fields}
-        settings = load_settings(values, args.config)
+        values = config_overrides(args.config) if args.config else {}
+        values.update({
+            key: value for key, value in vars(args).items()
+            if key in Settings.model_fields and value is not None
+        })
+        settings = load_settings(values)
         if script is not None:
             from .launch import launch_script, reusable_server
 
-            if reusable_server(settings):
+            if settings.model is None and reusable_server(settings, expected_id=values.get("model_id")):
                 return launch_script(None, settings, script, script_args)
         check_platform()
         if settings.model:
@@ -177,11 +182,11 @@ def main(argv: list[str] | None = None) -> int:
             model = pulled.path if pulled else None
             if pulled:
                 settings = load_settings(
-                    values, args.config,
-                    model_defaults=pulled.model_dump(exclude={"path"}, exclude_none=True),
+                    values,
+                    model_defaults=pulled.model_dump(exclude={"path", "files"}, exclude_none=True),
                 )
         if model is None:
-            raise ValueError("Run muse-glimmer pull 1.0 or pass --model /path/to/model.pte.")
+            raise ValueError("Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte.")
         model = resolve_model(model)
         print(f"Model: {model.absolute()}", file=sys.stderr, flush=True)
         print(
@@ -204,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except (ValueError, OSError, ImportError) as error:
-        print(f"muse-glimmer: {error}", file=sys.stderr)
+        print(f"muse-inference: {error}", file=sys.stderr)
         return 1
 
 

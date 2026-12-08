@@ -1,7 +1,7 @@
 import asyncio
 
 import pytest
-from muse_glimmer.runtime import QueuedRequests
+from muse_inference.runtime import QueuedRequests
 
 
 def scope(path="/v1/chat/completions"):

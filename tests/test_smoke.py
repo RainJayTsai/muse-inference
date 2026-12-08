@@ -3,6 +3,9 @@
 import importlib.util
 import io
 import json
+import runpy
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,27 @@ spec = importlib.util.spec_from_file_location(
 )
 smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
+
+
+def test_wheel_smoke_passes_snapshot_filename_to_server(tmp_path, monkeypatch):
+    import muse_inference
+
+    blob = tmp_path / "blobs" / "digest"
+    blob.parent.mkdir()
+    blob.touch()
+    checkpoint = tmp_path / "snapshot" / "model.pte"
+    checkpoint.parent.mkdir()
+    checkpoint.symlink_to(blob)
+    monkeypatch.setattr(muse_inference, "__file__", str(Path(sys.prefix) / "muse_inference/__init__.py"))
+
+    def inspect_launch(command, **kwargs):
+        assert Path(command[command.index("--model") + 1]) == checkpoint
+        raise RuntimeError("checked server command")
+
+    monkeypatch.setattr(subprocess, "Popen", inspect_launch)
+    run = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["run"]
+    with pytest.raises(RuntimeError, match="checked server command"):
+        run(tmp_path / "reports", checkpoint)
 
 
 def sse(*events, done=True):

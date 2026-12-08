@@ -8,13 +8,12 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 import httpx
-import yaml
 from huggingface_hub import CacheNotFound, HfApi, hf_hub_download, scan_cache_dir, snapshot_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 from platformdirs import user_data_path
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import model_validator
 
-from .resources import resource_path
+from .catalog import ModelExport, ModelSource, load_catalog
 from .terminal import print_path
 
 # Hub 2 uses httpx2; Hub 1 uses httpx.
@@ -24,96 +23,20 @@ except ImportError:
     HubHTTPError = httpx.HTTPError
 
 
-class ModelDefaults(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    dflash: bool = False
-    context: int | None = Field(default=None, gt=1)
-
-
-class ModelSource(ModelDefaults):
-    repo_id: str
-    revision: str
-    directory: str
-    files: list[str] | None = None
-
-    @field_validator("directory")
-    @classmethod
-    def relative_directory(cls, value: str) -> str:
-        path = PurePosixPath(value)
-        if path.is_absolute() or ".." in path.parts:
-            raise ValueError("export directory must stay inside the repository")
-        return value
-
-    @field_validator("files")
-    @classmethod
-    def export_filenames(cls, value: list[str] | None) -> list[str] | None:
-        if value is not None and (
-            len(value) != len(set(value))
-            or sum(name.endswith(".pte") for name in value) != 1
-            or any(name != PurePosixPath(name).name or name in {"", ".", ".."} for name in value)
-        ):
-            raise ValueError("export files must be unique filenames including exactly one .pte")
-        return value
-
-
-class PulledModel(ModelDefaults):
+class PulledModel(ModelExport):
     path: Path
 
-
-class BackendVariants(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    platform: str
-    default_variant: str
-    variants: dict[str, ModelSource]
-
-
-class ModelVersion(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    default_variant: str | dict[str, str]
-    variants: dict[str, dict[str, ModelSource]]
-
-    @model_validator(mode="before")
-    @classmethod
-    def read_backend_groups(cls, data):
-        if not isinstance(data, dict) or set(data) != {"backends"}:
-            return data  # Legacy catalogs group platform locations under each variant.
-        groups = TypeAdapter(dict[str, BackendVariants]).validate_python(data["backends"])
-        defaults: dict[str, str] = {}
-        variants: dict[str, dict[str, ModelSource]] = {}
-        for name, group in groups.items():
-            if group.platform in defaults:
-                raise ValueError(f"Multiple backends configured for {group.platform}")
-            if group.default_variant not in group.variants:
-                raise ValueError(f"Unknown default variant {group.default_variant!r} for {name}")
-            defaults[group.platform] = group.default_variant
-            for variant, source in group.variants.items():
-                variants.setdefault(variant, {})[group.platform] = source
-        return {"default_variant": defaults, "variants": variants}
-
-    def default_for(self, target: str) -> str | None:
-        if isinstance(self.default_variant, str):
-            return self.default_variant
-        return self.default_variant.get(target)
-
-
-def _catalog() -> dict[str, ModelVersion]:
-    try:
-        contents = yaml.safe_load(resource_path("models.yaml").read_text())
-    except yaml.YAMLError as error:
-        raise ValueError(f"Invalid model catalog: {error}") from error
-    return TypeAdapter(dict[str, ModelVersion]).validate_python(contents)
+    @model_validator(mode="after")
+    def selected_export(self):
+        if self.files is not None and (self.path.name not in self.files or self.path.suffix != ".pte"):
+            raise ValueError("Selected model path must match the declared export")
+        return self
 
 
 def _model_source(version: str, variant: str | None = None) -> ModelSource:
-    versions = _catalog()
-    if version not in versions:
-        raise ValueError(
-            f"Unknown model version {version!r}. Available model versions: {', '.join(sorted(versions))}."
-        )
-    model = versions[version]
+    catalog = load_catalog()
+    version = catalog.resolve(version)
+    model = catalog.models[version]
     target = f"{platform.system().lower()}-{platform.machine().lower()}"
     if variant is None:
         variant = model.default_for(target)
@@ -136,11 +59,15 @@ def _model_source(version: str, variant: str | None = None) -> ModelSource:
             f"Model version {version!r} variant {variant!r} is not supported on this platform ({target}). "
             f"Supported platforms: {', '.join(sorted(sources))}."
         )
-    return sources[target]
+    source = sources[target]
+    profile = {"model_id": version, **model.serving.model_dump(exclude_none=True)}
+    return source.model_copy(update={
+        key: value for key, value in profile.items() if getattr(source, key) is None
+    })
 
 
 def default_model_file() -> Path:
-    return user_data_path("muse-glimmer", appauthor=False) / "default-model"
+    return user_data_path("muse-inference", appauthor=False) / "default-model"
 
 
 def default_model() -> PulledModel | None:
@@ -155,7 +82,7 @@ def default_model() -> PulledModel | None:
             return PulledModel.model_validate_json(value)
         except ValueError as error:
             raise ValueError(
-                "Saved model selection is invalid. Run muse-glimmer pull --remove to reset it."
+                "Saved model selection is invalid. Run muse-inference pull --remove to reset it."
             ) from error
     # Existing installations stored only the model path.
     return PulledModel(path=Path(value))
@@ -193,13 +120,11 @@ def _entry_path(path: Path) -> Path:
 
 
 def list_models(version: str | None = None) -> None:
-    versions = _catalog()
+    catalog = load_catalog()
+    versions = catalog.models
     if version is not None:
-        if version not in versions:
-            raise ValueError(
-                f"Unknown model version {version!r}. Available model versions: {', '.join(sorted(versions))}."
-            )
-        versions = {version: versions[version]}
+        name = catalog.resolve(version)
+        versions = {name: versions[name]}
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
 
     def style(text: str, code: str) -> str:
@@ -230,7 +155,9 @@ def list_models(version: str | None = None) -> None:
         variants = sorted(name for name, sources in model.variants.items() if target in sources)
         if variants:
             available = True
-            print(f"  {version}")
+            aliases = [alias for alias, name in catalog.aliases.items() if name == version]
+            suffix = f" (aliases: {', '.join(sorted(aliases))})" if aliases else ""
+            print(f"  {version}{suffix}")
             for name in variants:
                 source = model.variants[name][target]
                 local = _local_export(source)
@@ -268,7 +195,9 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         model, paths = local
     elif selected is not None:
         model = selected.path
-        paths = [model, model.with_name("pos_embed.bin"), model.with_name("aoti_cuda_blob.ptd")]
+        # Older selections only recorded the PTE, with these two possible sidecars.
+        names = selected.files or [model.name, "pos_embed.bin", "aoti_cuda_blob.ptd"]
+        paths = [model.with_name(name) for name in names]
     else:
         print("No model selected. Nothing to remove.")
         return None
@@ -392,12 +321,12 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
         for companion in required[1:]:
             hf_hub_download(repo_id, companion, revision=info.sha, force_download=force)
     except (httpx.HTTPError, HubHTTPError) as error:
-        raise ValueError(f"Could not download Muse Glimmer {version}: {error}") from error
+        raise ValueError(f"Could not download {version}: {error}") from error
     except ValueError as error:
         # Hub wraps forced-download metadata failures in a generic ValueError.
         if not force or error.__cause__ is None:
             raise
-        raise ValueError(f"Could not download Muse Glimmer {version}: {error.__cause__}") from error
+        raise ValueError(f"Could not download {version}: {error.__cause__}") from error
 
     _save_default(model, source)
     return model
@@ -411,7 +340,7 @@ def _save_default(model: Path, source: ModelSource) -> None:
     temporary = Path(file.name)
     try:
         with file:
-            selected = PulledModel(path=model.absolute(), dflash=source.dflash, context=source.context)
+            selected = PulledModel(path=model.absolute(), **source.model_dump(include=set(ModelExport.model_fields)))
             file.write(selected.model_dump_json(exclude_none=True) + "\n")
         temporary.replace(destination)
     finally:

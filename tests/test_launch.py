@@ -13,9 +13,9 @@ from threading import Thread
 from unittest.mock import Mock
 
 import pytest
-from muse_glimmer import launch, webui
-from muse_glimmer.cli import main
-from muse_glimmer.config import load_settings
+from muse_inference import launch, webui
+from muse_inference.cli import main
+from muse_inference.config import load_settings
 
 
 def wait_for(predicate, timeout=5):
@@ -43,7 +43,7 @@ def run_launch(tmp_path):
 import json, os, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-import muse_glimmer.runtime
+import muse_inference.runtime
 
 def serve(model, settings, listener=None, *, api_dialect="openai", evict_idle_sessions=False, queue_requests=False):
     root = Path(os.environ["LAUNCH_TEST_ROOT"])
@@ -77,14 +77,14 @@ def serve(model, settings, listener=None, *, api_dialect="openai", evict_idle_se
     server.socket = listener
     server.serve_forever()
 
-muse_glimmer.runtime.serve = serve
+muse_inference.runtime.serve = serve
 
 if os.environ.get("LAUNCH_CLIENT") == "open-webui":
-    import muse_glimmer.webui, webbrowser
+    import muse_inference.webui, webbrowser
     root = Path(os.environ["LAUNCH_TEST_ROOT"])
-    muse_glimmer.webui.WEBUI_PORT = int(os.environ["LAUNCH_WEBUI_PORT"])
-    muse_glimmer.webui.STARTUP_TIMEOUT = 2
-    muse_glimmer.webui.user_data_path = lambda *a, **kw: root / "data"
+    muse_inference.webui.WEBUI_PORT = int(os.environ["LAUNCH_WEBUI_PORT"])
+    muse_inference.webui.STARTUP_TIMEOUT = 2
+    muse_inference.webui.user_data_path = lambda *a, **kw: root / "data"
     webbrowser.open = lambda url: (root / "browser-url").write_text(url)
 """)
     binary = tmp_path / "muse"
@@ -99,9 +99,9 @@ signal.signal(signal.SIGINT, interrupt)
 client = os.environ["LAUNCH_CLIENT"]
 if client == "opencode":
     config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
-    url = config["providers"]["muse-glimmer"]["settings"]["baseURL"]
+    url = config["providers"]["muse-inference"]["settings"]["baseURL"]
 else:
-    config = json.loads(os.environ[f"MUSE_GLIMMER_{client.upper()}_MODEL"]) if client in ("pi", "omp") else None
+    config = json.loads(os.environ[f"MUSE_INFERENCE_{client.upper()}_MODEL"]) if client in ("pi", "omp") else None
     url = sys.argv[sys.argv.index("--base-url") + 1] if client == "hermes" else config["baseUrl"] if config else os.environ["OPENROUTER_BASE_URL"]
 with urllib.request.urlopen(url.removesuffix("/v1") + "/health", timeout=2) as response:
     assert response.status == 200
@@ -209,8 +209,8 @@ HTTPServer(("127.0.0.1", int(sys.argv[-1])), Handler).serve_forever()
             [
                 sys.executable,
                 "-c",
-                f"from muse_glimmer import launch; launch.STARTUP_TIMEOUT={2 if mode == 'timeout' else 8}; "
-                "from muse_glimmer.cli import main; raise SystemExit(main())",
+                f"from muse_inference import launch; launch.STARTUP_TIMEOUT={2 if mode == 'timeout' else 8}; "
+                "from muse_inference.cli import main; raise SystemExit(main())",
                 "serve",
                 "--model",
                 str(model),
@@ -267,8 +267,8 @@ def test_script_runs_on_configured_endpoint_and_returns_its_exit_code(run_launch
     script = tmp_path / "my prototype.py"
     script.write_text(
         "import sys, urllib.request\n"
-        "from muse_glimmer import Glimmer\n"
-        "url = Glimmer().base_url\n"
+        "from muse_inference import Client\n"
+        "url = Client().base_url\n"
         "assert urllib.request.urlopen(url.removesuffix('/v1') + '/health').status == 200\n"
         "assert sys.argv[1:] == ['--port', 'two words']\n"
         "print(url)\n"
@@ -308,11 +308,22 @@ def test_attach_script_preserves_existing_service(tmp_path, model_id, health, ex
             script.write_text(
                 f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise SystemExit(17)\n"
             )
-            args = ["serve", "--port", port, "--model", "/unused.pte", str(script)]
+            args = ["serve", "--port", port, str(script)]
             assert main(args) == expected
             assert marker.exists() == (expected == 17)
             # A second invocation finds the same listener even after a script failure.
             assert main(args) == expected
+            marker.unlink(missing_ok=True)
+            path = tmp_path / "explicit.pte"
+            assert main([*args, "--model", str(path)]) == 1
+            path.touch()
+            assert main([*args, "--model", str(path)]) == 1
+            config = tmp_path / "config.toml"
+            config.write_text(f'model = "{path}"\n')
+            assert main([*args, "--config", str(config)]) == 1
+            config.write_text('model_id = "different-checkpoint"\n')
+            assert main([*args, "--config", str(config)]) == 1
+            assert not marker.exists()
         finally:
             server.shutdown()
             thread.join()
@@ -327,7 +338,7 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
         muse = json.loads((tmp_path / f"{client}.json").read_text())
         assert muse["url"] == url
         if client == "pi":
-            extension = tmp_path / "pi-agent/extensions/muse-glimmer.js"
+            extension = tmp_path / "pi-agent/extensions/muse-inference.js"
             assert extension.is_symlink()
             assert extension.resolve() == Path(launch.__file__).with_name("pi.mjs").resolve()
             assert muse["key"] == "existing-cloud-key"
@@ -335,24 +346,28 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
                 "baseUrl": url,
                 "id": "muse-glimmer-30B",
                 "contextWindow": 4096,
+                "maxTokens": 1024,
+                "reasoningEfforts": ["low", "medium", "high"],
                 "input": ["text"],
             }
             assert muse["args"] == [
                 "--extension",
-                str(tmp_path / "pi-agent/extensions/muse-glimmer.js"),
+                str(tmp_path / "pi-agent/extensions/muse-inference.js"),
                 "--provider",
-                "muse-glimmer",
+                "muse-inference",
                 "--model",
                 "muse-glimmer-30B",
             ]
         elif client == "omp":
-            local_model = "muse-glimmer/muse-glimmer-30B"
+            local_model = "muse-inference/muse-glimmer-30B"
             assert muse["key"] == "existing-cloud-key"
             assert muse["skip_setup"] == "1"
             assert muse["config"] == {
                 "baseUrl": url,
                 "id": "muse-glimmer-30B",
                 "contextWindow": 4096,
+                "maxTokens": 1024,
+                "reasoningEfforts": ["low", "medium", "high"],
                 "input": ["text"],
             }
             assert muse["args"] == [
@@ -373,10 +388,10 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
             assert muse["args"] == ["--standalone"]
             assert muse["key"] == "existing-cloud-key"
             config = muse["config"]
-            assert config["model"] == config["agents"]["title"]["model"] == "muse-glimmer/muse-glimmer-30B#low"
+            assert config["model"] == config["agents"]["title"]["model"] == "muse-inference/muse-glimmer-30B#low"
             assert config["plugins"] == [Path(launch.__file__).with_name("opencode").resolve().as_uri()]
-            provider = config["providers"]["muse-glimmer"]
-            assert provider["settings"] == {"baseURL": url, "apiKey": "muse-glimmer"}
+            provider = config["providers"]["muse-inference"]
+            assert provider["settings"] == {"baseURL": url, "apiKey": "muse-inference"}
             assert provider["package"] == "@opencode/ai/providers/openai-compatible"
             model = provider["models"]["muse-glimmer-30B"]
             assert model["limit"] == {"context": 4096, "output": 1024}
@@ -385,14 +400,14 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
             assert model["compatibility"] == {"maxTokensField": "max_tokens", "supportsPromptCacheKey": False}
         elif client == "hermes":
             assert muse["key"] == "existing-cloud-key"
-            assert muse["openai_key"] == "muse-glimmer"
+            assert muse["openai_key"] == "muse-inference"
             assert muse["openai_url"] == url
             assert muse["args"] == [
                 "chat", "--cli", "--provider", "custom", "--model", "muse-glimmer-30B",
-                "--base-url", url, "--api-key", "muse-glimmer", "--reasoning", "low",
+                "--base-url", url, "--api-key", "muse-inference", "--reasoning", "low",
             ]
         else:
-            assert muse["key"] == "muse-glimmer"
+            assert muse["key"] == "muse-inference"
             assert muse["args"] == [
                 "--provider",
                 "openrouter",
@@ -492,7 +507,7 @@ def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, image
     monkeypatch.delenv("WEBUI_BANNERS", raising=False)
     monkeypatch.delenv("RAG_FILE_MAX_COUNT", raising=False)
     if client == "open-webui":
-        env = webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", model)
+        env = webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", model, "fixture")
         capabilities = json.loads(env["DEFAULT_MODEL_METADATA"])["capabilities"]
         assert capabilities["vision"] is images
         assert capabilities["file_upload"] is images
@@ -510,27 +525,51 @@ def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, image
     monkeypatch.setattr(launch.shutil, "which", lambda name: name)
     start = Mock(return_value=0)
     monkeypatch.setattr(launch, "_launch", start)
-    launch.launch_agent(model, load_settings({}), client)
+    launch.launch_agent(model, load_settings({"model_id": "fixture"}), client)
     env = start.call_args.args[-1]
     assert env["OMP_NO_WEBP"] == ("1" if client == "omp" and images else "0")
     assert os.environ["OMP_NO_WEBP"] == "0"
     if client == "opencode":
         config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
-        model_config = config["providers"]["muse-glimmer"]["models"][launch.MODEL_ID]
+        model_config = config["providers"]["muse-inference"]["models"]["fixture"]
         modalities = model_config["capabilities"]["input"]
         assert model_config["capabilities"]["output"] == ["text"]
     else:
-        modalities = json.loads(env[f"MUSE_GLIMMER_{client.upper()}_MODEL"])["input"]
+        modalities = json.loads(env[f"MUSE_INFERENCE_{client.upper()}_MODEL"])["input"]
     assert modalities == (["text", "image"] if images else ["text"])
+
+
+@pytest.mark.parametrize("client", ["pi", "omp", "hermes", "opencode"])
+def test_agent_capabilities_follow_selected_model(tmp_path, monkeypatch, client):
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-agent"))
+    monkeypatch.setattr(launch.shutil, "which", lambda name: name)
+    start = Mock(return_value=0)
+    monkeypatch.setattr(launch, "_launch", start)
+    settings = load_settings({"model_id": "fixture", "reasoning_efforts": [], "tool_parser": "none", "context": 1024})
+    launch.launch_agent(tmp_path / "model.pte", settings, client)
+    command, env = start.call_args.args[-2:]
+    if client == "hermes":
+        assert "--reasoning" not in command
+    elif client == "opencode":
+        config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+        assert config["model"] == "muse-inference/fixture"
+        model = config["providers"]["muse-inference"]["models"]["fixture"]
+        assert not model["capabilities"]["reasoning"]["supported"]
+        assert not model["capabilities"]["tools"]
+        assert model["settings"] == {}
+    else:
+        model = json.loads(env[f"MUSE_INFERENCE_{client.upper()}_MODEL"])
+        assert model["reasoningEfforts"] == []
+        assert model["maxTokens"] == 256
 
 
 def test_webui_preserves_caller_banners_and_deduplicates_its_notice(tmp_path, monkeypatch):
     def environment():
-        return webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte")
+        return webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte", "fixture")
 
     first = {"id": "maintenance", "type": "warning", "content": "Maintenance tonight", "dismissible": True, "timestamp": 1}
     last = {**first, "id": "welcome", "content": "Welcome"}
-    stale_notice = {**first, "id": "glimmer-one-image"}
+    stale_notice = {**first, "id": "muse-inference-one-image"}
     raw = json.dumps([first, stale_notice, last, stale_notice])
     monkeypatch.setenv("WEBUI_BANNERS", raw)
     monkeypatch.setattr(webui, "supports_images", lambda _: False)
@@ -538,7 +577,7 @@ def test_webui_preserves_caller_banners_and_deduplicates_its_notice(tmp_path, mo
     monkeypatch.setattr(webui, "supports_images", lambda _: True)
     before, after, notice = json.loads(environment()["WEBUI_BANNERS"])
     assert [before, after] == [first, last]
-    assert notice["id"] == "glimmer-one-image" and "one image per chat" in notice["content"]
+    assert notice["id"] == "muse-inference-one-image" and "one image per chat" in notice["content"]
     assert os.environ["WEBUI_BANNERS"] == raw
 
 
@@ -547,14 +586,14 @@ def test_invalid_webui_banner_list_is_not_silently_replaced(tmp_path, monkeypatc
     monkeypatch.setenv("WEBUI_BANNERS", raw)
     monkeypatch.setattr(webui, "supports_images", lambda _: True)
     with pytest.raises(ValueError, match="WEBUI_BANNERS must be a JSON list"):
-        webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte")
+        webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte", "fixture")
 
 
 def test_pi_registration_updates_a_previous_installation(tmp_path, monkeypatch):
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path))
-    extension = tmp_path / "extensions/muse-glimmer.js"
+    extension = tmp_path / "extensions/muse-inference.js"
     extension.parent.mkdir()
-    extension.symlink_to(tmp_path / "removed-environment/muse_glimmer/pi.mjs")
+    extension.symlink_to(tmp_path / "removed-environment/muse_inference/pi.mjs")
     assert launch._register_pi_extension() == extension
     assert extension.resolve() == Path(launch.__file__).with_name("pi.mjs").resolve()
     assert launch._register_pi_extension() == extension
@@ -563,7 +602,7 @@ def test_pi_registration_updates_a_previous_installation(tmp_path, monkeypatch):
 @pytest.mark.parametrize("symlink", [False, True])
 def test_pi_registration_preserves_unrelated_extensions(tmp_path, monkeypatch, symlink):
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path))
-    extension = tmp_path / "extensions/muse-glimmer.js"
+    extension = tmp_path / "extensions/muse-inference.js"
     extension.parent.mkdir()
     original = tmp_path / "custom.js"
     original.write_text("// user extension")

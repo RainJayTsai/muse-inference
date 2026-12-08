@@ -13,8 +13,9 @@ from pathlib import Path
 
 import httpx
 
+from .catalog import load_catalog
 from .config import Settings
-from .runtime import MODEL_ID, bind_server, serve, supports_images
+from .runtime import bind_server, serve, supports_images
 
 STARTUP_TIMEOUT = 300
 
@@ -51,7 +52,7 @@ def _terminate(signum, _frame):
 def _register_pi_extension() -> Path:
     # Subagents start fresh Pi processes without the parent's --extension flag.
     directory = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent")
-    extension = directory.expanduser().absolute() / "extensions/muse-glimmer.js"
+    extension = directory.expanduser().absolute() / "extensions/muse-inference.js"
     source = Path(__file__).with_name("pi.mjs").resolve()
     extension.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -61,10 +62,10 @@ def _register_pi_extension() -> Path:
             raise ValueError(f"Cannot register Pi provider: {extension} already exists.") from None
         previous = extension.readlink()
         if previous != source:
-            if previous.name != "pi.mjs" or previous.parent.name != "muse_glimmer":
+            if previous.name != "pi.mjs" or previous.parent.name != "muse_inference":
                 raise ValueError(f"Cannot replace unrelated Pi extension: {extension}") from None
             # Switch installations atomically; other Pi processes may be discovering extensions.
-            with tempfile.TemporaryDirectory(prefix=".muse-glimmer-", dir=extension.parent) as temp:
+            with tempfile.TemporaryDirectory(prefix=".muse-inference-", dir=extension.parent) as temp:
                 replacement = Path(temp) / "provider"
                 replacement.symlink_to(source)
                 replacement.replace(extension)
@@ -90,16 +91,18 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
     origin = _origin(settings)
     env = dict(os.environ)
     input_modalities = ["text", "image"] if supports_images(model) else ["text"]
+    efforts = settings.reasoning_efforts
+    output_limit = max(1, min(32768, settings.context // 4))
     if name == "muse":
         env.update(
-            OPENROUTER_API_KEY="muse-glimmer", OPENROUTER_BASE_URL=f"{origin}/v1"
+            OPENROUTER_API_KEY="muse-inference", OPENROUTER_BASE_URL=f"{origin}/v1"
         )
         command = [
             binary,
             "--provider",
             "openrouter",
             "--model",
-            MODEL_ID,
+            settings.model_id,
             "--base-url",
             f"{origin}/v1",
         ]
@@ -107,7 +110,7 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
         # Launch-only overrides preserve Hermes's saved provider. Its
         # classic CLI supports custom endpoint flags; the TUI does not.
         # Hermes's first-run check also requires credentials in the environment.
-        env.update(OPENAI_API_KEY="muse-glimmer", OPENAI_BASE_URL=f"{origin}/v1")
+        env.update(OPENAI_API_KEY="muse-inference", OPENAI_BASE_URL=f"{origin}/v1")
         command = [
             binary,
             "chat",
@@ -115,34 +118,36 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
             "--provider",
             "custom",
             "--model",
-            MODEL_ID,
+            settings.model_id,
             "--base-url",
             f"{origin}/v1",
             "--api-key",
-            "muse-glimmer",
-            "--reasoning",
-            "low",
+            "muse-inference",
         ]
+        if efforts:
+            command.extend(["--reasoning", efforts[0]])
     elif name == "opencode":
-        local_model = f"muse-glimmer/{MODEL_ID}#low"
+        local_model = f"muse-inference/{settings.model_id}"
+        if efforts:
+            local_model += f"#{efforts[0]}"
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
             {
                 "model": local_model,
                 "providers": {
-                    "muse-glimmer": {
-                        "name": "Muse Glimmer",
+                    "muse-inference": {
+                        "name": "Muse Inference",
                         "package": "@opencode/ai/providers/openai-compatible",
-                        "settings": {"baseURL": f"{origin}/v1", "apiKey": "muse-glimmer"},
+                        "settings": {"baseURL": f"{origin}/v1", "apiKey": "muse-inference"},
                         "models": {
-                            MODEL_ID: {
-                                "name": "Muse Glimmer 30B",
-                                "limit": {"context": settings.context, "output": min(32768, settings.context // 4)},
+                            settings.model_id: {
+                                "name": settings.model_id,
+                                "limit": {"context": settings.context, "output": output_limit},
                                 "capabilities": {
-                                    "input": input_modalities, "output": ["text"], "tools": True,
-                                    "reasoning": {"supported": True, "effort": ["low", "medium", "high"]},
+                                    "input": input_modalities, "output": ["text"], "tools": settings.tool_parser != "none",
+                                    "reasoning": {"supported": bool(efforts), "effort": efforts},
                                 },
                                 "compatibility": {"maxTokensField": "max_tokens", "supportsPromptCacheKey": False},
-                                "settings": {"reasoningEffort": "low"},
+                                "settings": {"reasoningEffort": efforts[0]} if efforts else {},
                             }
                         },
                     }
@@ -154,11 +159,13 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
         # OpenCode's shared background service does not inherit this environment.
         command = [binary, "--standalone"]
     else:
-        env[f"MUSE_GLIMMER_{name.upper()}_MODEL"] = json.dumps(
+        env[f"MUSE_INFERENCE_{name.upper()}_MODEL"] = json.dumps(
             {
                 "baseUrl": f"{origin}/v1",
-                "id": MODEL_ID,
+                "id": settings.model_id,
                 "contextWindow": settings.context,
+                "maxTokens": output_limit,
+                "reasoningEfforts": efforts,
                 "input": input_modalities,
             }
         )
@@ -168,9 +175,9 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
                 "--extension",
                 str(pi_extension),
                 "--provider",
-                "muse-glimmer",
+                "muse-inference",
                 "--model",
-                MODEL_ID,
+                settings.model_id,
             ]
         else:
             # OMP inherits extensions into subagents. Keep its model roles
@@ -179,7 +186,7 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
             if "image" in input_modalities:
                 # Glimmer accepts JPEG and PNG, not OMP's optional WebP resize output.
                 env["OMP_NO_WEBP"] = "1"
-            local_model = f"muse-glimmer/{MODEL_ID}"
+            local_model = f"muse-inference/{settings.model_id}"
             command = [
                 binary,
                 "--extension",
@@ -203,7 +210,7 @@ def _origin(settings: Settings) -> str:
     return f"http://{host}:{settings.port}"
 
 
-def reusable_server(settings: Settings) -> bool:
+def reusable_server(settings: Settings, *, expected_id: str | None = None) -> bool:
     origin = _origin(settings)
     with httpx.Client(base_url=origin, trust_env=False, timeout=2) as client:
         try:
@@ -213,29 +220,32 @@ def reusable_server(settings: Settings) -> bool:
         except httpx.RequestError as error:
             raise ValueError(f"Could not identify the server at {origin}: {error}") from error
         try:
+            known_ids = {expected_id} if expected_id else load_catalog().serving_ids() | {settings.model_id}
             data = models.json()["data"] if models.is_success else []
             matches = isinstance(data, list) and any(
-                isinstance(entry, dict) and entry.get("id") == MODEL_ID
+                isinstance(entry, dict) and entry.get("id") in known_ids
                 and entry.get("owned_by") == "executorch" for entry in data
             )
         except (ValueError, TypeError, KeyError):
             matches = False
         if not matches:
+            if expected_id:
+                raise ValueError(f"{origin} is not serving the requested model {expected_id!r}. Choose another --port.")
             raise ValueError(f"{origin} is occupied by a different service. Choose another --port.")
         try:
             if client.get("/health").status_code == 200:
                 return True
         except httpx.RequestError as error:
-            raise ValueError(f"Glimmer at {origin} failed its health check: {error}") from error
-        raise ValueError(f"Glimmer at {origin} is not ready.")
+            raise ValueError(f"muse-inference at {origin} failed its health check: {error}") from error
+        raise ValueError(f"muse-inference at {origin} is not ready.")
 
 
 def launch_script(model: Path | None, settings: Settings, script: Path, args: list[str]) -> int:
     origin = _origin(settings)
-    env = dict(os.environ, MUSE_GLIMMER_BASE_URL=f"{origin}/v1")
+    env = dict(os.environ, MUSE_INFERENCE_BASE_URL=f"{origin}/v1")
     command = [sys.executable, str(script.absolute()), *args]
     if model is None:
-        print(f"Reusing Glimmer at {origin}. Launching {script}", file=sys.stderr, flush=True)
+        print(f"Reusing muse-inference at {origin}. Launching {script}", file=sys.stderr, flush=True)
         old_term = signal.signal(signal.SIGTERM, _terminate)
         try:
             with subprocess.Popen(command, env=env) as child:
@@ -260,7 +270,7 @@ def _launch(
                 [
                     sys.executable,
                     "-m",
-                    "muse_glimmer.launch",
+                    "muse_inference.launch",
                     str(model),
                     settings.model_dump_json(),
                     str(listener.fileno()),

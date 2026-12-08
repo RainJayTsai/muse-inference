@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tomllib
 import venv
 import zipfile
 from email.parser import Parser
@@ -14,6 +15,19 @@ from pathlib import Path
 
 import pytest
 from packaging.tags import mac_platforms
+
+
+@pytest.mark.parametrize("prefix", ["", "muse_inference.data/purelib/", "muse_inference.data/platlib/"])
+def test_wheel_checker_rejects_legacy_package(tmp_path, prefix):
+    root = Path(__file__).resolve().parents[1]
+    metadata = tomllib.loads((root / "pyproject.toml").read_text())
+    version = metadata["project"]["version"]
+    wheel = tmp_path / f"muse_inference-{version}-py3-none-linux_x86_64.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(prefix + "muse_glimmer/__init__.py", "")
+    check = runpy.run_path(str(root / "packaging/check_wheel.py"))["check_wheel"]
+    with pytest.raises(ValueError, match="obsolete muse_glimmer"):
+        check(wheel)
 
 
 @pytest.mark.parametrize("mode", ["wheel", "editable"])
@@ -36,7 +50,7 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
         project / "python",
         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "_native", "_vendor"),
     )
-    shutil.copytree(root / "tokenizer", project / "tokenizer")
+    shutil.copytree(root / "tokenizers", project / "tokenizers")
     shared = project / "default_config.toml"
     shared.write_text(shared.read_text().replace("port = 8000", "port = 8082"))
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -48,9 +62,14 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
     command = "bdist_wheel" if mode == "wheel" else "editable_wheel"
     arguments = [sys.executable, "setup.py", command, "--dist-dir", str(tmp_path / "dist")]
     if mode == "wheel":
-        removed = project / "python/src/muse_glimmer/removed_module.py"
+        removed = project / "python/src/muse_inference/removed_module.py"
         removed.write_text("OLD = True\n")
         run(arguments, cwd=project)
+        # Rebuilding a checkout that previously built muse-glimmer leaves a sibling package.
+        build_lib = next((project / "build").glob("lib*/muse_inference")).parent
+        legacy = build_lib / "muse_glimmer"
+        legacy.mkdir()
+        (legacy / "__init__.py").write_text("OLD = True\n")
         removed.unlink()
     run(arguments, cwd=project)
 
@@ -61,12 +80,13 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
     wheel = next((tmp_path / "dist").glob("*.whl"))
     with zipfile.ZipFile(wheel) as archive:
         assert not any(name.endswith("/removed_module.py") for name in archive.namelist())
+        assert not any("muse_glimmer" in Path(name).parts for name in archive.namelist())
         metadata_name = next(
             name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
         )
         metadata = Parser().parsestr(archive.read(metadata_name).decode())
         description = metadata.get_payload()
-        assert "pip install --pre muse-glimmer" in description
+        assert "pip install muse-inference" in description
         assert "pip install -e ." in description
         if platform.system() == "Linux":
             assert wheel.name.endswith("-py3-none-linux_x86_64.whl")
@@ -76,7 +96,7 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
             assert tag in set(mac_platforms((26, 2), "arm64"))
             assert tag in set(mac_platforms((27, 0), "arm64"))
             assert tag not in set(mac_platforms((15, 0), "arm64"))
-        source_url = f"https://github.com/mergennachin/muse-glimmer/tree/v{metadata['Version']}"
+        source_url = f"https://github.com/mergennachin/muse-inference/tree/v{metadata['Version']}"
         assert f"Source, {source_url}" in metadata.get_all("Project-URL")
         assert f"/blob/v{metadata['Version']}/default_config.toml" in description
     assert "pip install -e ." in (project / "README.md").read_text()
@@ -98,17 +118,17 @@ import sys
 from pathlib import Path
 # Reuse dependencies without processing the parent environment's editable .pth files.
 sys.path.extend(sys.argv[4:])
-from muse_glimmer.config import load_settings
-from muse_glimmer.resources import resource_path
-import muse_glimmer
+from muse_inference.config import load_settings
+from muse_inference.resources import resource_path
+import muse_inference
 for extension in ('pi.mjs', 'omp.mjs', 'opencode/index.js'):
-    assert (Path(muse_glimmer.__file__).parent / extension).read_bytes() == (Path(sys.argv[3]) / 'python/src/muse_glimmer' / extension).read_bytes()
+    assert (Path(muse_inference.__file__).parent / extension).read_bytes() == (Path(sys.argv[3]) / 'python/src/muse_inference' / extension).read_bytes()
 assert resource_path('default_config.toml').resolve().is_relative_to(Path(sys.argv[1]))
 assert load_settings({}).port == int(sys.argv[2])
 assert resource_path('models.yaml').resolve().is_relative_to(Path(sys.argv[1]))
 assert resource_path('models.yaml').read_bytes() == (Path(sys.argv[3]) / 'models.yaml').read_bytes()
-for original in (Path(sys.argv[3]) / 'tokenizer').iterdir():
-    assert (resource_path('tokenizer') / original.name).read_bytes() == original.read_bytes()
+for original in (Path(sys.argv[3]) / 'tokenizers/glimmer').iterdir():
+    assert (resource_path('tokenizers/glimmer') / original.name).read_bytes() == original.read_bytes()
 """,
             str(expected_root),
             expected_port,

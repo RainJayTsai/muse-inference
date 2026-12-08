@@ -11,6 +11,6 @@
     "workflow": "linux_wheel.yml",
     "wheel_tag": "py3-none-manylinux_2_34_x86_64",
     "description": "NVIDIA CUDA 13.2",
-    "requirements": "glibc 2.34+, x86-64-v2 CPU, Python 3.11+, CUDA 13.2 driver; model validated on 80 GB A100, incompatible with Ada"
+    "requirements": "Python 3.11+, glibc 2.34+, CUDA 13.2 driver. The wheel requires x86-64-v2 and Glimmer 1.0 checkpoints require x86-64-v3. Validated on an 80 GB A100."
   }
 }

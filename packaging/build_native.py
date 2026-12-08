@@ -81,7 +81,7 @@ def check_macos(minimum: str) -> None:
     for name, version in (("build host", host), ("SDK", sdk)):
         if tuple(map(int, version.split(".")[:2])) < target:
             raise RuntimeError(
-                f"Building muse-glimmer requires macOS {minimum}+ {name}; found {version}."
+                f"Building muse-inference requires macOS {minimum}+ {name}; found {version}."
             )
 
 
@@ -108,7 +108,7 @@ def main(*, editable: bool = False) -> None:
             raise RuntimeError(
                 f"Missing build tool: {tool}. Install the platform toolchain and Python build requirements."
             )
-    minimum = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["muse-glimmer"][
+    minimum = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["muse-inference"][
         "macos-deployment-target"
     ]
     if cuda:
@@ -129,7 +129,7 @@ def main(*, editable: bool = False) -> None:
                 f"ExecuTorch requires torch {expected_torch}; found {torch.__version__}"
             )
         linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
-        runtime = os.environ.get("MUSE_GLIMMER_CXX_RUNTIME_DIR")
+        runtime = os.environ.get("MUSE_INFERENCE_CXX_RUNTIME_DIR")
         if not runtime:
             compiler = shlex.split(os.environ.get("CXX", "c++"))
             library = subprocess.check_output(
@@ -149,7 +149,7 @@ def main(*, editable: bool = False) -> None:
             if not (runtime / name).is_file():
                 raise RuntimeError(f"Missing GNU runtime library: {runtime / name}")
         linux["check_cxx_runtime"](runtime / "libstdc++.so.6")
-        os.environ["MUSE_GLIMMER_CXX_RUNTIME_DIR"] = str(runtime)
+        os.environ["MUSE_INFERENCE_CXX_RUNTIME_DIR"] = str(runtime)
     local_changes = acquisition["local_source_hash"](source) if editable else ""
     source_id = f"{revision}-{local_changes}" if local_changes else revision
     key = hashlib.sha256(
@@ -157,9 +157,9 @@ def main(*, editable: bool = False) -> None:
     ).hexdigest()[:16]
     # A temporary release runner supplies its own cache directory for cleanup.
     cache = os.environ.get(
-        "MUSE_GLIMMER_BUILD_CACHE",
+        "MUSE_INFERENCE_BUILD_CACHE",
         Path.home()
-        / (".cache/muse-glimmer/build" if cuda else "Library/Caches/muse-glimmer/build"),
+        / (".cache/muse-inference/build" if cuda else "Library/Caches/muse-inference/build"),
     )
     build = Path(cache).expanduser() / key
     build.mkdir(parents=True, exist_ok=True)
@@ -169,7 +169,7 @@ def main(*, editable: bool = False) -> None:
     # Both pip and editable installs can share the incremental build cache.
     import fcntl
 
-    with (build / ".muse-glimmer.lock").open("w") as lock:
+    with (build / ".muse-inference.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         # Upstream's normal build adjusts MLX sources. Use a disposable snapshot
         # so the registered submodule stays clean before and after compilation.
@@ -212,8 +212,8 @@ def main(*, editable: bool = False) -> None:
                 f"-DEXECUTORCH_SOURCE_DIR={snapshot}",
                 *backend_options,
                 *(
-                    [f"-DMUSE_GLIMMER_STB_INCLUDE_DIR={os.environ['MUSE_GLIMMER_STB_INCLUDE_DIR']}"]
-                    if os.environ.get("MUSE_GLIMMER_STB_INCLUDE_DIR")
+                    [f"-DMUSE_GLIMMER_STB_INCLUDE_DIR={os.environ['MUSE_INFERENCE_STB_INCLUDE_DIR']}"]
+                    if os.environ.get("MUSE_INFERENCE_STB_INCLUDE_DIR")
                     else []
                 ),
                 "-DCMAKE_BUILD_TYPE=Release",

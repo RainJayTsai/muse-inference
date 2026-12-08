@@ -46,14 +46,14 @@ def release(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "command", git)
     artifacts = tmp_path / "artifacts"
     for platform, entry in entries.items():
-        directory = artifacts / f"muse-glimmer-{platform}"
+        directory = artifacts / f"muse-inference-{platform}"
         directory.mkdir(parents=True)
-        filename = f"muse_glimmer-1.2.0.dev1-{entry['wheel_tag']}.whl"
+        filename = f"muse_inference-1.2.0.dev1-{entry['wheel_tag']}.whl"
         with zipfile.ZipFile(directory / filename, "w") as archive:
-            archive.writestr("muse_glimmer-1.2.0.dev1.dist-info/METADATA", "Name: muse-glimmer\nVersion: 1.2.0.dev1\n")
-            archive.writestr("muse_glimmer-1.2.0.dev1.dist-info/WHEEL", f"Wheel-Version: 1.0\nTag: {entry['wheel_tag']}\n")
-            archive.writestr("muse_glimmer/_vendor/provenance.json", json.dumps({"revision": "b" * 40}))
-            archive.writestr("muse_glimmer/_native/worker", platform)
+            archive.writestr("muse_inference-1.2.0.dev1.dist-info/METADATA", "Name: muse-inference\nVersion: 1.2.0.dev1\n")
+            archive.writestr("muse_inference-1.2.0.dev1.dist-info/WHEEL", f"Wheel-Version: 1.0\nTag: {entry['wheel_tag']}\n")
+            archive.writestr("muse_inference/_vendor/provenance.json", json.dumps({"revision": "b" * 40}))
+            archive.writestr("muse_inference/_native/worker", platform)
         module.record(directory, platform)
     return module, artifacts, tmp_path / "candidate"
 
@@ -65,13 +65,13 @@ def test_plan_and_collect_all_platforms(release):
     jobs = json.loads(outputs["build"])["include"]
     assert {j["platform"] for j in jobs} == set(module.platforms())
     assert set(json.loads(outputs["platforms"])) == set(module.platforms())
-    assert all("muse-glimmer-123" in j["runner"] for j in jobs)
+    assert all("muse-inference-123" in j["runner"] for j in jobs)
     assert "cuda-13_2" in next(j["runner"] for j in jobs if j["platform"].startswith("linux"))
     module.collect(artifacts, candidate, False)
     manifest = module.load_bundle(candidate)
     assert len(manifest["wheels"]) == 2
     for entry in manifest["wheels"]:
-        original = artifacts / f"muse-glimmer-{entry['platform']}" / entry["filename"]
+        original = artifacts / f"muse-inference-{entry['platform']}" / entry["filename"]
         assert original.read_bytes() == (candidate / entry["filename"]).read_bytes()
         assert f"{module.digest(original)}  {original.name}\n" in (candidate / "SHA256SUMS").read_text()
 
@@ -79,12 +79,12 @@ def test_plan_and_collect_all_platforms(release):
 @pytest.mark.parametrize("damage", ["missing", "extra", "duplicate", "commit", "ref", "version", "executorch", "bytes", "filename"])
 def test_collect_rejects_incomplete_or_mixed_release(release, damage):
     module, artifacts, candidate = release
-    directory = artifacts / "muse-glimmer-darwin-arm64"
+    directory = artifacts / "muse-inference-darwin-arm64"
     manifest = json.loads((directory / "release.json").read_text())
     if damage == "missing":
         shutil.rmtree(directory)
     elif damage == "extra":
-        (artifacts / "muse-glimmer-unexpected").mkdir()
+        (artifacts / "muse-inference-unexpected").mkdir()
     elif damage == "bytes":
         with next(directory.glob("*.whl")).open("ab") as stream:
             stream.write(b"tampered")
@@ -103,11 +103,11 @@ def test_collect_rejects_incomplete_or_mixed_release(release, damage):
 
 def test_record_checks_embedded_pin_and_tag(release):
     module, artifacts, _ = release
-    directory = artifacts / "muse-glimmer-darwin-arm64"
+    directory = artifacts / "muse-inference-darwin-arm64"
     wheel = next(directory.glob("*.whl"))
     with zipfile.ZipFile(wheel) as archive:
         contents = {name: archive.read(name) for name in archive.namelist()}
-    contents["muse_glimmer/_vendor/provenance.json"] = json.dumps({"revision": "c" * 40})
+    contents["muse_inference/_vendor/provenance.json"] = json.dumps({"revision": "c" * 40})
     with zipfile.ZipFile(wheel, "w") as archive:
         for name, value in contents.items():
             archive.writestr(name, value)
@@ -137,7 +137,7 @@ def test_linux_compressed_platform_tags(release, metadata):
     entries = json.loads(path.read_text())
     entries[platform]["wheel_tag"] = tag
     path.write_text(json.dumps(entries))
-    directory = artifacts / f"muse-glimmer-{platform}"
+    directory = artifacts / f"muse-inference-{platform}"
     old_wheel = next(directory.glob("*.whl"))
     with zipfile.ZipFile(old_wheel) as archive:
         contents = {name: archive.read(name) for name in archive.namelist()}
@@ -147,11 +147,11 @@ def test_linux_compressed_platform_tags(release, metadata):
         "missing": expanded[:1],
         "extra": expanded + ["py3-none-linux_x86_64"],
     }[metadata]
-    contents["muse_glimmer-1.2.0.dev1.dist-info/WHEEL"] = (
+    contents["muse_inference-1.2.0.dev1.dist-info/WHEEL"] = (
         "Wheel-Version: 1.0\n" + "".join(f"Tag: {value}\n" for value in headers)
     )
     old_wheel.unlink()
-    with zipfile.ZipFile(directory / f"muse_glimmer-1.2.0.dev1-{tag}.whl", "w") as archive:
+    with zipfile.ZipFile(directory / f"muse_inference-1.2.0.dev1-{tag}.whl", "w") as archive:
         for name, value in contents.items():
             archive.writestr(name, value)
     if metadata in {"missing", "extra"}:
@@ -297,7 +297,7 @@ def test_workflow_requires_all_tests_before_publish():
     assert jobs["mac"]["uses"] == "./.github/workflows/mac_wheel.yml"
     assert jobs["linux"]["uses"] == "./.github/workflows/linux_wheel.yml"
     assert "cuda-model-path" in workflow["on"]["workflow_dispatch"]["inputs"]
-    assert jobs["linux"]["with"]["model-path"] == "${{ inputs.cuda-model-path || vars.MUSE_GLIMMER_CUDA_MODEL_PATH }}"
+    assert jobs["linux"]["with"]["model-path"] == "${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}"
     linux = yaml.load((ROOT / jobs["linux"]["uses"]).read_text(), Loader=yaml.BaseLoader)
     assert linux["on"]["workflow_call"]["inputs"]["model-path"]["required"] == "true"
     mac = yaml.load((ROOT / ".github/workflows/mac_wheel.yml").read_text(), Loader=yaml.BaseLoader)

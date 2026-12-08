@@ -1,10 +1,20 @@
-# Model versions are quoted identifiers, e.g. "1.1" or "1.1-small".
+# Aliases point directly to canonical model names.
+glimmer: glimmer_1_0
+"1.0": glimmer_1_0
+
+# The Glimmer 1.0 API ID is retained for existing OpenAI-compatible clients.
 # Variant names match checkpoint folders.
 # Each backend selects its recommended variant for one platform.
 # Platform identifiers are <system>-<machine>, lowercase, from Python's platform module.
 # dflash and optional context set serving defaults after pull.
 # files lists the complete export relative to directory, enabling offline reuse.
-"1.0":
+glimmer_1_0:
+  serving:
+    model_id: muse-glimmer-30B
+    tokenizer: tokenizers/glimmer
+    worker: muse_glimmer_batching_worker
+    tool_parser: atem
+    reasoning_efforts: [low, medium, high]
   backends:
     cuda:
       platform: linux-x86_64

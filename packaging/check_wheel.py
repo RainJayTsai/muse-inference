@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def check_wheel(wheel: Path) -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    minimum = project["tool"]["muse-glimmer"]["macos-deployment-target"]
+    minimum = project["tool"]["muse-inference"]["macos-deployment-target"]
     version = project["project"]["version"]
     target = tuple(map(int, minimum.split(".")))
     cuda_tags = {
@@ -28,17 +28,22 @@ def check_wheel(wheel: Path) -> None:
         "py3-none-manylinux_2_28_x86_64",
         "py3-none-manylinux_2_34_x86_64",
     }
-    candidate_tag = wheel.name.removeprefix(f"muse_glimmer-{version}-").removesuffix(".whl")
+    candidate_tag = wheel.name.removeprefix(f"muse_inference-{version}-").removesuffix(".whl")
     cuda = candidate_tag in cuda_tags
     tag = candidate_tag if cuda else f"py3-none-macosx_{target[0]}_0_arm64"
-    if wheel.name != f"muse_glimmer-{version}-{tag}.whl":
-        raise ValueError(f"Expected muse-glimmer {version} ({tag}), got {wheel.name}")
+    if wheel.name != f"muse_inference-{version}-{tag}.whl":
+        raise ValueError(f"Expected muse-inference {version} ({tag}), got {wheel.name}")
     with zipfile.ZipFile(wheel) as archive, tempfile.TemporaryDirectory() as directory:
         # Setuptools can place the package at the root or under .data/purelib.
+        if any(
+            re.match(r"^(?:[^/]+\.data/(?:purelib|platlib)/)?muse_glimmer(?:/|\.py$)", name)
+            for name in archive.namelist()
+        ):
+            raise ValueError("Wheel contains the obsolete muse_glimmer Python package")
         worker_name = next(
             name
             for name in archive.namelist()
-            if name.endswith("muse_glimmer/_native/muse_glimmer_batching_worker")
+            if name.endswith("muse_inference/_native/muse_glimmer_batching_worker")
         )
         package = worker_name.rsplit("/_native/", 1)[0]
         for name in (
@@ -46,13 +51,13 @@ def check_wheel(wheel: Path) -> None:
             *(() if cuda else ("_native/mlx.metallib",)),
             "_native/THIRD_PARTY_NOTICES",
             "_vendor/LICENSE",
-            "_vendor/muse/serve_batching.py",
+            "_vendor/glimmer/serve_batching.py",
             "_vendor/llm_server/server.py",
             "default_config.toml",
             "models.yaml",
-            "tokenizer/tokenizer.json",
-            "tokenizer/tokenizer_config.json",
-            "tokenizer/chat_template.jinja",
+            "tokenizers/glimmer/tokenizer.json",
+            "tokenizers/glimmer/tokenizer_config.json",
+            "tokenizers/glimmer/chat_template.jinja",
         ):
             if not archive.getinfo(f"{package}/{name}").file_size:
                 raise ValueError(f"Empty wheel resource: {name}")
@@ -107,13 +112,13 @@ def check_wheel(wheel: Path) -> None:
             raise ValueError("Wheel metadata and filename tags disagree")
         metadata = metadata.removesuffix("WHEEL") + "METADATA"
         distribution = Parser().parsestr(archive.read(metadata).decode())
-        if distribution["Name"] != "muse-glimmer" or distribution["Version"] != version:
+        if distribution["Name"] != "muse-inference" or distribution["Version"] != version:
             raise ValueError("Wheel metadata and release version disagree")
     print(f"Verified {wheel.name}: native payload and bundled dependencies.")
 
 
 def test_install(wheel: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="muse-glimmer-wheel-") as directory:
+    with tempfile.TemporaryDirectory(prefix="muse-inference-wheel-") as directory:
         root = Path(directory)
         environment = root / "venv"
         venv.EnvBuilder(with_pip=True).create(environment)
@@ -143,27 +148,47 @@ def test_install(wheel: Path) -> None:
                 "-c",
                 """
 import importlib.util
+import platform
 import shutil
 import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from muse_glimmer.config import load_settings
-from muse_glimmer.resources import resource_path
-from muse_glimmer.runtime import native_dir
+from muse_inference._vendor.glimmer.serve_batching import _parse_args
+from muse_inference.catalog import load_catalog
+from muse_inference.config import Settings, load_settings
+from muse_inference.download import _model_source
+from muse_inference.glimmer import server_options
+from muse_inference.resources import resource_path
+from muse_inference.runtime import native_dir
 from transformers import AutoTokenizer
 
 assert all(shutil.which(tool) is None for tool in ('git', 'cmake', 'clang', 'xcrun', 'make'))
 assert importlib.util.find_spec('torch') is None
 assert native_dir().resolve().is_relative_to(Path(sys.prefix).resolve())
 assert resource_path('default_config.toml').resolve().is_relative_to(Path(sys.prefix).resolve())
-load_settings({})
-tokenizer = AutoTokenizer.from_pretrained(resource_path('tokenizer'), local_files_only=True)
-assert tokenizer.decode(tokenizer.encode('Hello.', add_special_tokens=False)) == 'Hello.'
-worker = subprocess.run([str(native_dir() / 'muse_glimmer_batching_worker'), '--help'], capture_output=True, text=True)
-assert worker.returncode in (0, 1) and 'prefix_checkpoint_prompt_end' in worker.stdout + worker.stderr, worker.stderr
-assert subprocess.check_output(['muse-glimmer', '--version'], text=True).strip() == version('muse-glimmer')
-subprocess.run(['muse-glimmer', 'serve', '--help'], check=True)
+target = f'{platform.system().lower()}-{platform.machine().lower()}'
+model = Path.cwd() / 'model.pte'
+model.touch()
+model.with_name('aoti_cuda_blob.ptd').touch()
+tokenizers, workers = set(), set()
+for name, release in load_catalog().models.items():
+    for variant, locations in release.variants.items():
+        if target in locations:
+            source = _model_source(name, variant)
+            settings = load_settings(source.model_dump(include=set(Settings.model_fields), exclude_none=True))
+            _parse_args(server_options(model, settings))
+            tokenizers.add(settings.tokenizer)
+            workers.add(settings.worker)
+assert tokenizers and workers, f'No packaged model for {target}'
+for directory in tokenizers:
+    tokenizer = AutoTokenizer.from_pretrained(resource_path(directory), local_files_only=True)
+    assert tokenizer.decode(tokenizer.encode('Hello.', add_special_tokens=False)) == 'Hello.'
+for name in workers:
+    worker = subprocess.run([str(native_dir() / name), '--help'], capture_output=True, text=True)
+    assert worker.returncode in (0, 1) and 'prefix_checkpoint_prompt_end' in worker.stdout + worker.stderr, worker.stderr
+assert subprocess.check_output(['muse-inference', '--version'], text=True).strip() == version('muse-inference')
+subprocess.run(['muse-inference', 'serve', '--help'], check=True)
 print('Wheel installed and native worker started without source/build tools or PyTorch.')
 """,
             ],

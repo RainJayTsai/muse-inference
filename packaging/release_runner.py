@@ -123,17 +123,17 @@ def run(run_id: int, labels: list[str] | None = None) -> int:
         else workflow["path"]
     )
     source = api(f"repos/{repository}/contents/{source_path}?ref={workflow['head_sha']}")
-    if "muse-glimmer-${{ github.run_id }}" not in base64.b64decode(source["content"]).decode():
+    if "muse-inference-${{ github.run_id }}" not in base64.b64decode(source["content"]).decode():
         raise RuntimeError(
             "Start a run from the updated workflow; this run does not support the local runner helper."
         )
 
     print(workflow["html_url"], flush=True)
-    name = f"muse-glimmer-{run_id}-{uuid.uuid4().hex[:8]}"
+    name = f"muse-inference-{run_id}-{uuid.uuid4().hex[:8]}"
     runner_id = None
     process = None
     cancel_run = False
-    with tempfile.TemporaryDirectory(prefix="muse-glimmer-runner-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="muse-inference-runner-") as temporary:
         work = Path(temporary)
         runner = work / "runner"
         runner.mkdir()
@@ -175,9 +175,9 @@ def run(run_id: int, labels: list[str] | None = None) -> int:
                 )
                 if key in os.environ
             }
-            runtime_dir = os.environ.get("MUSE_GLIMMER_CXX_RUNTIME_DIR")
+            runtime_dir = os.environ.get("MUSE_INFERENCE_CXX_RUNTIME_DIR")
             if host[0] == "Linux" and runtime_dir:
-                env["MUSE_GLIMMER_CXX_RUNTIME_DIR"] = str(Path(runtime_dir).expanduser().resolve())
+                env["MUSE_INFERENCE_CXX_RUNTIME_DIR"] = str(Path(runtime_dir).expanduser().resolve())
             env.update(
                 PATH=os.pathsep.join(
                     dict.fromkeys(
@@ -188,7 +188,7 @@ def run(run_id: int, labels: list[str] | None = None) -> int:
                 ),
                 UV_CACHE_DIR=str(work / "uv-cache"),
                 UV_PYTHON_INSTALL_DIR=str(work / "python"),
-                MUSE_GLIMMER_BUILD_CACHE=str(work / "build"),
+                MUSE_INFERENCE_BUILD_CACHE=str(work / "build"),
             )
             token = api(f"repos/{repository}/actions/runners/registration-token", "POST")["token"]
             # Do not include the registration token in an exception's command line.
@@ -204,7 +204,7 @@ def run(run_id: int, labels: list[str] | None = None) -> int:
                         "--name",
                         name,
                         "--labels",
-                        ",".join([f"muse-glimmer-{run_id}", *labels]),
+                        ",".join([f"muse-inference-{run_id}", *labels]),
                         "--work",
                         "_work",
                         "--disableupdate",

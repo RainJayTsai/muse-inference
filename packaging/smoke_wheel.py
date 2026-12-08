@@ -18,25 +18,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(output: Path, model: Path | None = None) -> None:
-    import muse_glimmer
+    import muse_inference
     from huggingface_hub.constants import HF_HUB_CACHE
 
-    if not Path(muse_glimmer.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
+    if not Path(muse_inference.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
         raise RuntimeError("Install the built wheel first; do not use an editable installation.")
     output.mkdir(parents=True, exist_ok=True)
     output = output.resolve()
-    with tempfile.TemporaryDirectory(prefix="muse-glimmer-smoke-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="muse-inference-smoke-") as temporary:
         home = Path(temporary)
         env = os.environ.copy()
         for name in ("PYTHONPATH", "PYTHONHOME"):
             env.pop(name, None)
         # Preserve cached weights, but never change the runner owner's selected model.
         env.update(HOME=str(home), HF_HUB_CACHE=HF_HUB_CACHE, NO_COLOR="1")
-        command = [sys.executable, "-I", "-m", "muse_glimmer.cli"]
+        command = [sys.executable, "-I", "-m", "muse_inference.cli"]
         if model is None:
-            subprocess.run([*command, "pull", "1.0"], cwd=home, env=env, check=True, timeout=1200)
+            subprocess.run([*command, "pull", "glimmer_1_0"], cwd=home, env=env, check=True, timeout=1200)
         else:
-            model = model.expanduser().resolve()
+            # HF snapshot filenames identify the PTE and locate its companion files.
+            model = model.expanduser().absolute()
         with socket.socket() as available:
             available.bind(("127.0.0.1", 0))
             port = available.getsockname()[1]

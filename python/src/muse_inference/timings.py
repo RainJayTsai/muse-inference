@@ -6,9 +6,9 @@ from contextvars import ContextVar
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .constants import TIMINGS_HEADER
+from .constants import LEGACY_TIMINGS_HEADER, TIMINGS_HEADER
 
-_request: ContextVar[Scope | None] = ContextVar("glimmer_timed_request", default=None)
+_request: ContextVar[Scope | None] = ContextVar("muse_inference_timed_request", default=None)
 
 
 class RequestMetrics:
@@ -24,7 +24,7 @@ class RequestMetrics:
             return None
         turn = self.metrics.begin(session_id)
         if scope is not None:
-            scope["glimmer.turn"] = turn
+            scope["muse_inference.turn"] = turn
         return turn
 
     def __getattr__(self, name):
@@ -36,17 +36,18 @@ class TimingHeaders:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        if (
-            scope["type"] != "http"
-            or scope["path"] != "/v1/chat/completions"
-            or Headers(scope=scope).get(TIMINGS_HEADER) != "1"
-        ):
+        if scope["type"] != "http" or scope["path"] != "/v1/chat/completions":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        requested = [name for name in (TIMINGS_HEADER, LEGACY_TIMINGS_HEADER) if headers.get(name) == "1"]
+        if not requested:
             await self.app(scope, receive, send)
             return
 
         async def send_with_timings(message: Message):
             if message["type"] == "http.response.start" and message["status"] == 200:
-                turn = scope.get("glimmer.turn")
+                turn = scope.get("muse_inference.turn")
                 # Non-streaming completions finish before their response headers are sent.
                 if turn is not None and turn.ended is not None:
                     ttft = (
@@ -59,9 +60,10 @@ class TimingHeaders:
                         "prefill_tok_s": turn.prefill_rate,
                         "decode_tok_s": turn.decode_rate,
                     }
-                    MutableHeaders(scope=message)[TIMINGS_HEADER] = json.dumps(
-                        {key: value for key, value in values.items() if value is not None}
-                    )
+                    timing = json.dumps({key: value for key, value in values.items() if value is not None})
+                    response = MutableHeaders(scope=message)
+                    for name in requested:
+                        response[name] = timing
             await send(message)
 
         token = _request.set(scope)

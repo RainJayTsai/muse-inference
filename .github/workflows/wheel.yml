@@ -1,12 +1,12 @@
-# Release guide: .github/RELEASING.md; CUDA handoff: .github/CUDA_RELEASE.md.
-# Keep this workflow filename/environment: PyPI Trusted Publishing uses them.
+# Register wheel.yml and the pypi environment with PyPI before the first release.
+# See .github/RELEASING.md for setup and Linux CUDA validation.
 name: Build and release wheels
 
 on:
   workflow_dispatch:
     inputs:
       cuda-model-path:
-        description: Absolute CUDA export path on the Linux test runner (defaults to repository variable MUSE_GLIMMER_CUDA_MODEL_PATH)
+        description: Absolute CUDA export path on the Linux test runner (defaults to repository variable MUSE_INFERENCE_CUDA_MODEL_PATH)
         type: string
         required: false
   push:
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   plan:
     # Coordination stays on the Mac for now; no GitHub-hosted runner is required.
-    runs-on: [self-hosted, macOS, ARM64, "muse-glimmer-${{ github.run_id }}"]
+    runs-on: [self-hosted, macOS, ARM64, "muse-inference-${{ github.run_id }}"]
     timeout-minutes: 5
     outputs:
       build: ${{ steps.plan.outputs.build }}
@@ -52,7 +52,7 @@ jobs:
     if: contains(fromJSON(needs.plan.outputs.platforms), 'linux-x86_64-cuda-13_2')
     uses: ./.github/workflows/linux_wheel.yml
     with:
-      model-path: ${{ inputs.cuda-model-path || vars.MUSE_GLIMMER_CUDA_MODEL_PATH }}
+      model-path: ${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}
     permissions:
       contents: read
       id-token: write
@@ -65,7 +65,7 @@ jobs:
       always() && !cancelled() && needs.plan.result == 'success' &&
       (needs.mac.result == 'success' || needs.mac.result == 'skipped') &&
       (needs.linux.result == 'success' || needs.linux.result == 'skipped')
-    runs-on: [self-hosted, macOS, ARM64, "muse-glimmer-${{ github.run_id }}"]
+    runs-on: [self-hosted, macOS, ARM64, "muse-inference-${{ github.run_id }}"]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -80,7 +80,7 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: muse-glimmer-*
+          pattern: muse-inference-*
           path: artifacts
           merge-multiple: false
       - name: Verify the complete release
@@ -101,11 +101,11 @@ jobs:
     if: >-
       !cancelled() && needs.collect.result == 'success' &&
       startsWith(github.ref, 'refs/tags/v')
-    runs-on: [self-hosted, macOS, ARM64, "muse-glimmer-${{ github.run_id }}"]
+    runs-on: [self-hosted, macOS, ARM64, "muse-inference-${{ github.run_id }}"]
     timeout-minutes: 30
     environment:
       name: pypi
-      url: https://pypi.org/p/muse-glimmer
+      url: https://pypi.org/p/muse-inference
     permissions:
       contents: read
       attestations: read
@@ -149,7 +149,7 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: muse-glimmer-${{ matrix.platform }}
+          name: muse-inference-${{ matrix.platform }}
           path: expected
       - name: Verify published bytes, provenance and installation
         run: |
@@ -160,7 +160,7 @@ jobs:
   github-release:
     needs: verify-pypi
     if: "!cancelled() && needs.verify-pypi.result == 'success'"
-    runs-on: [self-hosted, macOS, ARM64, "muse-glimmer-${{ github.run_id }}"]
+    runs-on: [self-hosted, macOS, ARM64, "muse-inference-${{ github.run_id }}"]
     timeout-minutes: 30
     permissions:
       contents: write

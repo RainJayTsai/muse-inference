@@ -1,14 +1,14 @@
-"""Send a prompt to Glimmer and optionally ask a follow-up.
+"""Send a prompt to the selected Muse model and optionally ask a follow-up.
 
-    muse-glimmer serve examples/generate.py -- "Name a lunar coffee shop." "Give it a tagline."
+    muse-inference serve examples/generate.py -- "Name a lunar coffee shop." "Give it a tagline."
 
-The launcher reuses a running Glimmer server at the configured address or
-starts one for the duration of the script.
+The launcher can reuse a running muse-inference server at the configured address.
+With an explicit model path it starts a server for the duration of the script.
 """
 
 import argparse
 
-from muse_glimmer import Glimmer
+from muse_inference import Client
 
 
 def main() -> None:
@@ -20,13 +20,13 @@ def main() -> None:
     args = parser.parse_args()
 
     # Print time to first token (ms) and prefill and decode speeds (tokens/s) to stderr.
-    g = Glimmer(timings=True)
+    g = Client(timings=True)
     system = "Be concise."
     answer = g.generate(args.prompt, system=system, temperature=0.7, max_tokens=2048)
     print(answer)
 
     if args.follow_up:
-        g2 = Glimmer()
+        g2 = Client()
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": args.prompt},

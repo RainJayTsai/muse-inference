@@ -1,19 +1,10 @@
-# muse-glimmer
+# muse-inference
 
-Serve [Muse Glimmer 30B](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/) locally. Development preview.
+Run Meta's Muse models on your own machine. No API key needed. Starts with [Muse Glimmer 30B](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/).
 
-**Supported platforms:** macOS 26.2+ on Apple silicon and Linux x86-64 with glibc 2.34+ and an NVIDIA driver supporting CUDA 13.2. Requires Python 3.11+.
-The CUDA checkpoints target x86-64-v3 CPUs and were tested on an 80 GB A100.
+You need macOS on Apple silicon, or Linux with an NVIDIA GPU. Python 3.11+.
 
 ## Quickstart
-
-```sh
-pip install --pre muse-glimmer
-muse-glimmer pull 1.0
-muse-glimmer serve
-```
-
-Serves at `http://127.0.0.1:8000` with a live terminal HUD. **Ctrl+C** stops it.
 
 <details>
 <summary>Create a Python environment (Conda or uv)</summary>
@@ -21,8 +12,8 @@ Serves at `http://127.0.0.1:8000` with a live terminal HUD. **Ctrl+C** stops it.
 With Conda:
 
 ```sh
-conda create -yn glimmer python=3.12
-conda activate glimmer
+conda create -yn muse-inference python=3.12
+conda activate muse-inference
 ```
 
 Or [uv](https://docs.astral.sh/uv/getting-started/installation/):
@@ -33,6 +24,14 @@ source .venv/bin/activate
 ```
 
 </details>
+
+```sh
+pip install muse-inference
+muse-inference pull glimmer
+muse-inference serve
+```
+
+This opens a server at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
 
 <details>
 <summary>Install from source</summary>
@@ -45,94 +44,82 @@ sudo xcodebuild -license accept
 xcodebuild -downloadComponent MetalToolchain
 ```
 
+From the repository root, install the package and build the native worker. The build fetches the pinned ExecuTorch sources.
+
 ```sh
-git clone --recursive https://github.com/mergennachin/muse-glimmer.git
-cd muse-glimmer
 pip install -e .
 ```
 
 </details>
 
-## Python client
+## Use it
 
-`generate` returns text. `chat` takes a message history and returns an OpenAI-style completion.
+Pick one:
 
-```python
-from muse_glimmer import Glimmer
+**1. Coding agent**
 
-g = Glimmer(timings=True)
-prompt = "Name a coffee shop on the moon. Reply with just the name."
-name = g.generate(prompt)
-print(name)
-
-g2 = Glimmer()
-messages = [
-    {"role": "user", "content": prompt},
-    {"role": "assistant", "content": name},
-    {"role": "user", "content": "Give that shop a one-line tagline."},
-]
-print(g2.chat(messages)["choices"][0]["message"]["content"])
-```
-
-Save as `foo.py` and run `muse-glimmer serve foo.py`. See `examples/generate.py` for options.
-
-After `muse-glimmer pull 1.0` and `muse-glimmer serve`, the default model on Apple silicon and Linux CUDA accepts JPEG and PNG images:
-
-```python
-print(g.generate("What’s in this photo?", image="photo.jpg"))
-```
-
-## Coding agents
-
-Install [Muse](https://dev.meta.ai/products/muse-code), [Pi](https://github.com/earendil-works/pi),
+Install [Pi](https://github.com/earendil-works/pi),
 [Oh My Pi](https://omp.sh), [Hermes Agent](https://hermes-agent.nousresearch.com/),
 or [OpenCode](https://opencode.ai), then launch from your project directory:
 
 ```sh
-muse-glimmer serve muse
+muse-inference serve pi
 ```
 
-Replace `muse` with `pi`, `omp`, `hermes`, or `opencode` as needed.
-No API key is needed. Exiting the agent stops the server.
+Replace `pi` with `omp`, `hermes`, or `opencode` as needed.
+Quitting the agent stops the server.
 
-<img src="img/muse-code-demo.png" alt="Muse coding agent building a Pomodoro timer with Muse Glimmer" width="600">
+**2. Chat in your browser**
 
-## Chat UI
-
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, set up and launch [Open WebUI](https://openwebui.com/):
+Install [Open WebUI](https://openwebui.com/) with [uv](https://docs.astral.sh/uv/getting-started/installation/), then launch it:
 
 ```sh
 uv tool install --python 3.12 open-webui==0.13.3
-muse-glimmer serve --launch open-webui
+muse-inference serve --launch open-webui
 ```
 
-Your browser opens at `http://127.0.0.1:8080`. Chats are saved locally. **Ctrl+C** stops both servers.
-With an image model, you can ask follow-up questions about one image per chat. Start a new chat for a different image.
+Opens `http://127.0.0.1:8080`. Chats stay on your machine.
 
 <img src="img/open-webui-demo.png" alt="Chatting with Muse Glimmer in Open WebUI" width="600">
 
-## Smoke test
+**3. Python**
 
-With the server running, open another terminal:
+```python
+from muse_inference import Client
+
+g = Client()
+print(g.generate("Name a coffee shop on the moon."))
+```
+
+Chat with history:
+
+```python
+messages = [{"role": "user", "content": "Give that shop a tagline."}]
+print(g.chat(messages)["choices"][0]["message"]["content"])
+```
+
+With an image:
+
+```python
+print(g.generate("What's in this photo?", image="photo.jpg"))
+```
+
+**4. HTTP API**
 
 ```sh
-curl --fail-with-body http://127.0.0.1:8000/v1/chat/completions \
+curl http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{
     "model": "muse-glimmer-30B",
-    "messages": [{"role": "user", "content": "Say hello."}],
-    "max_tokens": 512,
-    "temperature": 0.7
+    "messages": [{"role": "user", "content": "Say hello."}]
   }'
 ```
 
-## Options
-
-For model selection, downloads, and server options:
+## Help
 
 ```sh
-muse-glimmer pull --help
-muse-glimmer serve --help
+muse-inference pull --help
+muse-inference serve --help
 ```
 
 [default_config.toml](default_config.toml) documents the configuration settings.

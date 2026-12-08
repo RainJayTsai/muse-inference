@@ -23,7 +23,7 @@ from pathlib import Path
 from threading import Lock
 from zipfile import ZipFile
 
-from muse_glimmer import Glimmer, download, runtime
+from muse_inference import Client, download, runtime
 
 VARIANTS = {f"muse-glimmer-k-quant-{q}-128K-text-image-dflash2-metal" for q in ("17G", "dynamic")}
 SYSTEM = "Reasoning strength: low. Follow the instructions in the question."
@@ -42,7 +42,7 @@ def verify_install(wheel: Path) -> dict:
     }:
         raise ValueError("install the wheel in a clean environment and use its python -I")
     worker = runtime.native_dir() / "muse_glimmer_batching_worker"
-    native = "muse_glimmer/_native/muse_glimmer_batching_worker"
+    native = "muse_inference/_native/muse_glimmer_batching_worker"
     # Even a wheel of the same version may contain a different native worker.
     # Compare installed bytes, not just metadata or a recorded install URL.
     with ZipFile(wheel) as archive:
@@ -52,7 +52,7 @@ def verify_install(wheel: Path) -> dict:
             match = re.fullmatch(r"[^/]+\.data/(?:purelib|platlib)/(.+)", name)
             if match:
                 rel = match[1]
-            if rel.startswith("muse_glimmer/") and not rel.endswith("/"):
+            if rel.startswith("muse_inference/") and not rel.endswith("/"):
                 if rel in payload or ".." in Path(rel).parts:
                     raise ValueError(f"invalid or duplicate package path: {rel}")
                 payload[rel] = name
@@ -62,7 +62,7 @@ def verify_install(wheel: Path) -> dict:
             or native not in payload
             or worker.resolve() != (package.parent / native).resolve()
         ):
-            raise ValueError("expected a Muse Glimmer wheel with its own native worker")
+            raise ValueError("expected a muse-inference wheel with its own native worker")
         for name in [*payload, metadata[0], str(Path(metadata[0]).with_name("WHEEL"))]:
             with archive.open(payload.get(name, name)) as original, (package.parent / name).open("rb") as installed:
                 digest = hashlib.file_digest(original, "sha256").hexdigest()
@@ -74,7 +74,7 @@ def verify_install(wheel: Path) -> dict:
         return {
             "wheel": str(wheel),
             "wheel_sha256": hashlib.file_digest(f, "sha256").hexdigest(),
-            "version": version("muse-glimmer"),
+            "version": version("muse-inference"),
             "worker": str(worker),
             "worker_sha256": worker_sha,
         }
@@ -97,7 +97,7 @@ def png(rgb: tuple[int, int, int], level: int = 6) -> bytes:
 
 
 def server_command(model: Path | None, entries: int | None, port: int) -> list[str]:
-    serve = [sys.executable, "-I", "-m", "muse_glimmer", "serve"]
+    serve = [sys.executable, "-I", "-m", "muse_inference", "serve"]
     if model is None:
         return [*serve, "--port", str(port)]
     if sys.platform == "linux":
@@ -190,7 +190,7 @@ def dedicated_server(model: Path | None, entries: int | None, out: Path):
 def check_default_worker(argv: list[str]) -> None:
     selected = download.default_model()
     if selected is None or selected.path.stem != "muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda":
-        raise ValueError("pull 1.0 did not select the 17G CUDA image-text DFlash2 checkpoint")
+        raise ValueError("pull glimmer_1_0 did not select the 17G CUDA image-text DFlash2 checkpoint")
     expected = {
         "--backend=cuda", "--dflash=true", "--dflash_n_draft=7", "--max_session_tokens=131056",
         f"--pte={selected.path}", f"--data_path={selected.path.with_name('aoti_cuda_blob.ptd')}",
@@ -204,10 +204,10 @@ def cuda_default_trial(out: Path) -> None:
     # Isolate the selection without discarding the runner's Hugging Face download cache.
     os.environ["XDG_DATA_HOME"] = str(out / "data")
     with (out / "pull.log").open("wb") as log:
-        subprocess.run([sys.executable, "-I", "-m", "muse_glimmer", "pull", "1.0"],
+        subprocess.run([sys.executable, "-I", "-m", "muse_inference", "pull", "glimmer_1_0"],
                        stdout=log, stderr=subprocess.STDOUT, check=True)
     with dedicated_server(None, None, out) as port, (out / "answers.jsonl").open("w") as log:
-        client = Glimmer(base_url=f"http://127.0.0.1:{port}/v1", timeout=200)
+        client = Client(base_url=f"http://127.0.0.1:{port}/v1", timeout=200)
         for color, rgb in (("red", (240, 8, 9)), ("blue", (8, 11, 242))):
             answer = client.generate(QUESTION, image=png(rgb), system=SYSTEM, temperature=0, max_tokens=128)
             print(json.dumps({"expected": color, "answer": answer}), file=log, flush=True)
@@ -244,7 +244,7 @@ def check_cache(rows: dict, entries: int) -> None:
 
 
 def trial(port: int, entries: int, out: Path) -> str:
-    client = Glimmer(base_url=f"http://127.0.0.1:{port}/v1", timeout=200)
+    client = Client(base_url=f"http://127.0.0.1:{port}/v1", timeout=200)
     red = png((240, 8, 9))
     red2 = png((240, 8, 9), 1)
     blue = png((8, 11, 242))
@@ -327,7 +327,7 @@ def main():
     )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--model", type=Path, help="local CUDA solo or Metal DFlash2 image export")
-    source.add_argument("--cuda-default", action="store_true", help="pull 1.0 and serve the CUDA default")
+    source.add_argument("--cuda-default", action="store_true", help="pull glimmer_1_0 and serve the CUDA default")
     parser.add_argument(
         "--output", required=True, type=Path, help="new directory for logs and results"
     )

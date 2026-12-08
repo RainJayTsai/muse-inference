@@ -2,7 +2,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-from muse_glimmer.timings import RequestMetrics, TimingHeaders
+from muse_inference.timings import RequestMetrics, TimingHeaders
 from starlette.datastructures import Headers
 
 
@@ -23,19 +23,19 @@ def test_concurrent_completions_return_their_own_worker_stats():
             turn.ended = 3
         await send({"type": "http.response.start", "status": 200, "headers": []})
 
-    async def check(rate):
+    async def check(rate, name="x-muse-inference-timings"):
         async def inspect(message):
-            header = Headers(raw=message["headers"]).get("x-glimmer-timings")
+            header = Headers(raw=message["headers"]).get(name)
             if rate is None:
                 assert header is None
             else:
                 assert json.loads(header) == {"ttft_ms": 250, "decode_tok_s": rate}
 
-        headers = [] if rate is None else [(b"x-glimmer-timings", b"1")]
+        headers = [] if rate is None else [(name.encode(), b"1")]
         scope = {"type": "http", "path": "/v1/chat/completions", "headers": headers, "rate": rate}
         await TimingHeaders(app)(scope, None, inspect)
 
     async def run():
-        await asyncio.gather(check(21), check(None), check(42))
+        await asyncio.gather(check(21), check(None), check(42, "x-glimmer-timings"))
 
     asyncio.run(run())

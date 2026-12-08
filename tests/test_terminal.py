@@ -4,7 +4,7 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 import pytest
-from muse_glimmer.terminal import print_path
+from muse_inference.terminal import print_path
 
 
 @pytest.fixture

@@ -13,10 +13,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = ROOT / "python/src/muse_glimmer"
+PACKAGE = ROOT / "python/src/muse_inference"
 REWRITES = {
-    "executorch.examples.llm_server.python": "muse_glimmer._vendor.llm_server",
-    "executorch.examples.models.muse_glimmer.serving": "muse_glimmer._vendor.muse",
+    "executorch.examples.llm_server.python": "muse_inference._vendor.llm_server",
+    "executorch.examples.models.muse_glimmer.serving": "muse_inference._vendor.glimmer",
 }
 
 
@@ -88,7 +88,7 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
     )
     for original, destination in [
         ("examples/llm_server/python", "llm_server"),
-        ("examples/models/muse-glimmer/serving", "muse"),
+        ("examples/models/muse-glimmer/serving", "glimmer"),
     ]:
         for path in sorted((source / original).rglob("*")):
             relative = path.relative_to(source / original)
@@ -133,9 +133,9 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
         "extension/llm/tokenizers/third-party/pcre2",
     ]
     build = worker_dir.parents[2]
-    stb = Path(os.environ.get("MUSE_GLIMMER_STB_INCLUDE_DIR", build / "_deps/stb-src"))
+    stb = Path(os.environ.get("MUSE_INFERENCE_STB_INCLUDE_DIR", build / "_deps/stb-src"))
     cache = build / "CMakeCache.txt"
-    if "MUSE_GLIMMER_STB_INCLUDE_DIR" not in os.environ and cache.is_file():
+    if "MUSE_INFERENCE_STB_INCLUDE_DIR" not in os.environ and cache.is_file():
         for line in cache.read_text().splitlines():
             if line.startswith("MUSE_GLIMMER_STB_INCLUDE_DIR:"):
                 value = line.split("=", 1)[1]

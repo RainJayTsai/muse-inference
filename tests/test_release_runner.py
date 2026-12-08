@@ -74,7 +74,7 @@ def test_runner_cleanup(tmp_path, monkeypatch, runner_module, outcome, host, arc
                 "conclusion": "success" if outcome == "transient" else outcome,
             }
         if "/contents/" in endpoint:
-            return {"content": base64.b64encode(b"muse-glimmer-${{ github.run_id }}").decode()}
+            return {"content": base64.b64encode(b"muse-inference-${{ github.run_id }}").decode()}
         if endpoint == "repos/actions/runner/releases/latest":
             return {
                 "tag_name": "v1",
@@ -103,7 +103,7 @@ def test_runner_cleanup(tmp_path, monkeypatch, runner_module, outcome, host, arc
 
     children = []
     popen = subprocess.Popen
-    monkeypatch.setenv("MUSE_GLIMMER_CXX_RUNTIME_DIR", str(tmp_path / "gcc-runtime"))
+    monkeypatch.setenv("MUSE_INFERENCE_CXX_RUNTIME_DIR", str(tmp_path / "gcc-runtime"))
     monkeypatch.setenv("https_proxy", "http://proxy.example:8080")
     monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
 
@@ -112,7 +112,7 @@ def test_runner_cleanup(tmp_path, monkeypatch, runner_module, outcome, host, arc
             assert kwargs["env"]["https_proxy"] == "http://proxy.example:8080"
             assert kwargs["env"]["no_proxy"] == "localhost,127.0.0.1"
         if args[0] == ["./run.sh"] and host == "Linux":
-            assert kwargs["env"]["MUSE_GLIMMER_CXX_RUNTIME_DIR"] == str(tmp_path / "gcc-runtime")
+            assert kwargs["env"]["MUSE_INFERENCE_CXX_RUNTIME_DIR"] == str(tmp_path / "gcc-runtime")
         child = popen(*args, **kwargs)
         children.append(child)
         return child
@@ -147,7 +147,7 @@ def test_runner_cleanup(tmp_path, monkeypatch, runner_module, outcome, host, arc
     assert (("repos/owner/repo/actions/runs/123/cancel", "POST") in requests) == (
         outcome in {"interrupt", "runner_exit"}
     )
-    assert not any(p.name.startswith("muse-glimmer-runner-") for p in tmp_path.iterdir())
+    assert not any(p.name.startswith("muse-inference-runner-") for p in tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("host,workflow,event,allowed", [

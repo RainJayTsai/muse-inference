@@ -26,7 +26,7 @@ def test_prepare_stb_uses_the_recipe_commit(tmp_path, monkeypatch):
     subprocess.run([*commit, "later"], check=True)
     recipe = tmp_path / "CMakeLists.txt"
     recipe.write_text(f"FetchContent_Declare(stb GIT_REPOSITORY {repo.as_uri()} GIT_TAG {pin})")
-    monkeypatch.delenv("MUSE_GLIMMER_STB_INCLUDE_DIR", raising=False)
+    monkeypatch.delenv("MUSE_INFERENCE_STB_INCLUDE_DIR", raising=False)
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
     dest = tmp_path / "input"
     runpy.run_path(str(ROOT / "packaging/build_manylinux.py"))["prepare_stb"](recipe, dest)

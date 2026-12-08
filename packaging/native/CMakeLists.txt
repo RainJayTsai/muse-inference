@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.26)
-project(muse_glimmer_package LANGUAGES C CXX)
+project(muse_inference_package LANGUAGES C CXX)
 
 if(NOT EXECUTORCH_SOURCE_DIR)
   message(FATAL_ERROR "EXECUTORCH_SOURCE_DIR must name the ExecuTorch checkout")

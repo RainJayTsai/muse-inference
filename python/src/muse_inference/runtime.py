@@ -9,10 +9,11 @@ from pathlib import Path
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ._pte import has_vision_encoder
+from . import glimmer
 from .config import Settings
-from .constants import MODEL_ID
-from .resources import resource_path
+from .glimmer import server_options as server_options
+from .glimmer import supports_images as supports_images
+from .resources import native_dir
 
 MINIMUM_MACOS = (26, 2)
 
@@ -61,10 +62,6 @@ class QueuedRequests:
             await self.app(scope, receive, send)
 
 
-def native_dir() -> Path:
-    return Path(__file__).with_name("_native")
-
-
 def resolve_model(path: Path) -> Path:
     path = path.expanduser()
     if path.is_dir():
@@ -80,68 +77,10 @@ def resolve_model(path: Path) -> Path:
     if not path.is_file() or path.suffix != ".pte":
         raise ValueError(
             f"Expected an existing .pte file or export directory: {path}.\n"
-            "Run muse-glimmer pull --list to choose a model to download, "
+            "Run muse-inference pull --list to choose a model to download, "
             "or use --model /path/to/model.pte for a local file."
         )
     return path
-
-
-def supports_images(model: Path) -> bool:
-    """Match the selected program, preserving its snapshot path for sibling lookup."""
-    try:
-        if not (model.parent / "pos_embed.bin").is_file() or not model.is_file():
-            return False
-        with model.open("rb") as file:
-            return has_vision_encoder(file)
-    except (OSError, ValueError):
-        # An unavailable or unrecognized export must not enable vision or block text startup.
-        return False
-
-
-def server_options(model: Path, settings: Settings) -> list[str]:
-    tokenizer = resource_path("tokenizer")
-    options = [
-        "--worker-bin",
-        str(native_dir() / "muse_glimmer_batching_worker"),
-        "--model-path",
-        str(model),
-        "--tokenizer-path",
-        str(tokenizer / "tokenizer.json"),
-        "--hf-tokenizer",
-        str(tokenizer),
-        "--backend",
-        "cuda" if platform.system() == "Linux" else "mlx",
-        "--model-id",
-        MODEL_ID,
-        "--max-context",
-        str(settings.context),
-        "--max-sessions",
-        str(settings.concurrency),
-        "--max-decode-sequences",
-        str(settings.concurrency),
-        "--max-inflight-requests",
-        str(settings.concurrency),
-        "--prefix-cache-entries",
-        str(settings.prefix_cache_entries),
-        "--tool-parser",
-        "atem",
-        "--host",
-        settings.host,
-        "--port",
-        str(settings.port),
-    ]
-    if settings.prefix_cache_entries > 0 and settings.prefix_checkpoint_prompt_end == "every":
-        options.extend(["--prefix-checkpoint-prompt-end", "every"])
-    if platform.system() == "Linux":
-        data = model.with_name("aoti_cuda_blob.ptd")
-        if not data.is_file():
-            raise ValueError(f"CUDA export data missing: {data}. Keep the .pte and .ptd together.")
-        options.extend(["--data-path", str(data)])
-    if supports_images(model):
-        options.extend(["--pos-embed-path", str(model.with_name("pos_embed.bin"))])
-    if settings.dflash:
-        options.extend(["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft)])
-    return options
 
 
 def serve(
@@ -170,19 +109,14 @@ def serve(
                         raise
             if not listeners:
                 raise OSError(f"No supported listening addresses for {settings.host!r}")
-        if not (native_dir() / "muse_glimmer_batching_worker").is_file():
-            raise ValueError("Native runtime missing. Reinstall muse-glimmer.")
+        if not (native_dir() / settings.worker).is_file():
+            raise ValueError("Native runtime missing. Reinstall muse-inference.")
         import uvicorn
 
         from ._vendor.llm_server.hud.metrics import Metrics
-        from ._vendor.muse import serve_batching as serving
         from .timings import RequestMetrics, TimingHeaders
 
-        options = [*server_options(model, settings), "--api-dialect", api_dialect]
-        if evict_idle_sessions:
-            options.append("--evict-idle-sessions")
-        args = serving._parse_args(options)
-        app = serving.build_app_from_args(args)
+        app = glimmer.build_app(model, settings, api_dialect=api_dialect, evict_idle_sessions=evict_idle_sessions)
         hud = app.state.telemetry
         app.state.telemetry = RequestMetrics(hud if hud is not None else Metrics(), hud is not None)
         app.add_middleware(TimingHeaders)

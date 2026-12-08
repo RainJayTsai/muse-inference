@@ -9,11 +9,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .resources import resource_path
 
+ReasoningEffort = Literal["low", "medium", "high"]
+
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model: str | None = None
+    model_id: str
+    tokenizer: str
+    worker: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
+    tool_parser: str
+    reasoning_efforts: list[ReasoningEffort]
     host: str
     port: int = Field(ge=1, le=65535)
     context: int = Field(gt=1)
@@ -45,14 +52,18 @@ def load_defaults() -> dict:
     return _read_config(resource_path("default_config.toml"))
 
 
+def config_overrides(path: Path) -> dict:
+    if not path.is_file():
+        raise ValueError(f"Configuration file does not exist: {path}")
+    return _read_config(path)
+
+
 def load_settings(
     overrides: dict, config_path: Path | None = None, *, model_defaults: dict | None = None
 ) -> Settings:
     values = load_defaults()
     values.update(model_defaults or {})
     if config_path is not None:
-        if not config_path.is_file():
-            raise ValueError(f"Configuration file does not exist: {config_path}")
-        values.update(_read_config(config_path))
+        values.update(config_overrides(config_path))
     values.update({key: value for key, value in overrides.items() if value is not None})
     return Settings.model_validate(values)

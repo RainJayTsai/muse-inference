@@ -8,8 +8,9 @@ from unittest.mock import Mock, call
 import httpx
 import pytest
 from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
-from muse_glimmer import download, runtime
-from muse_glimmer.cli import main
+from muse_inference import catalog as model_catalog
+from muse_inference import download, runtime
+from muse_inference.cli import main
 
 
 @pytest.fixture
@@ -61,7 +62,7 @@ def catalog(tmp_path, monkeypatch):
         revision: v2
         directory: "./vision/"
 """)
-    monkeypatch.setattr(download, "resource_path", lambda name: path)
+    monkeypatch.setattr(model_catalog, "resource_path", lambda name: path)
 
 
 @pytest.mark.parametrize(
@@ -76,11 +77,11 @@ def test_pull_then_serve_uses_downloaded_model(hub, monkeypatch, capsys, variant
     folder = variant
     filename = f"{folder}/{folder}.pte"
     files(hub, filename, "other/model.pte", "README.md", "tokenizer.json")
-    assert main(["pull", "1.0", "--variant", variant]) == 0
+    assert main(["pull", "glimmer_1_0", "--variant", variant]) == 0
     output = capsys.readouterr().out
     assert f"Selected artifact: {folder}.pte" in output
     assert f"Location: {hub.snapshot / filename}" in output
-    assert "Run muse-glimmer serve" in output
+    assert "Run muse-inference serve" in output
     assert "SocialLocalMobile" not in output
     model = hub.snapshot / filename
     assert download.default_model().path == model
@@ -123,7 +124,7 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
     hub.info.sha = revision
     files(hub, *names, "other/export.pte", "other/pos_embed.bin", f"{variant}/provenance.json")
 
-    pull = ["pull", "1.0"]
+    pull = ["pull", "glimmer_1_0"]
     if explicit:
         pull.extend(["--variant", variant])
     assert main(pull) == 0
@@ -132,7 +133,11 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
         call(repo, name, revision=revision, force_download=False) for name in names
     ]
     model = hub.snapshot / names[0]
-    assert download.default_model() == download.PulledModel(path=model, dflash=True)
+    assert download.default_model() == download.PulledModel(
+        path=model, dflash=True, files=source.files, model_id="muse-glimmer-30B",
+        tokenizer="tokenizers/glimmer", worker="muse_glimmer_batching_worker", tool_parser="atem",
+        reasoning_efforts=["low", "medium", "high"],
+    )
 
     hub.state.unlink()  # Fresh offline selection, not just the previous default.
     download.snapshot_download.side_effect = None
@@ -141,7 +146,7 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
     hub.fetch.side_effect = AssertionError("must not re-download either file")
     assert main(pull) == 0
     download.snapshot_download.assert_called_with(repo, revision=revision, local_files_only=True)
-    assert main(["pull", "1.0", "--list"]) == 0
+    assert main(["pull", "glimmer_1_0", "--list"]) == 0
     listing = capsys.readouterr().out
     recommended = " [recommended]" if quant == "17G" else ""
     assert f"{variant}{recommended} [downloaded] [selected]" in listing
@@ -149,7 +154,7 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
 
     # Metal's global fallback is already True. Set it False so ignoring the
     # catalog's saved decoding mode cannot accidentally pass this check.
-    from muse_glimmer import config
+    from muse_inference import config
 
     defaults = config.load_defaults() | {"dflash": False}
     monkeypatch.setattr(config, "load_defaults", lambda: defaults.copy())
@@ -163,7 +168,7 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
     assert options[options.index("--pos-embed-path") + 1] == str(model.with_name("pos_embed.bin"))
 
     model.with_name("pos_embed.bin").unlink()
-    assert main(["pull", "1.0", "--list"]) == 0
+    assert main(["pull", "glimmer_1_0", "--list"]) == 0
     assert f"{variant}{recommended} [incomplete]" in capsys.readouterr().out
 
 
@@ -187,7 +192,7 @@ def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, mode, vision
     listing = capsys.readouterr().out
     assert "muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda [recommended]" in listing
     assert listing.count("[recommended]") == 1 and "-metal" not in listing
-    args = ["pull", "1.0"] if image else ["pull", "1.0", "--variant", folder]
+    args = ["pull", "glimmer_1_0"] if image else ["pull", "glimmer_1_0", "--variant", folder]
     assert main(args) == 0
     assert [item.args[1] for item in hub.fetch.call_args_list] == filenames
     hub.api.model_info.assert_called_once_with(
@@ -196,7 +201,11 @@ def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, mode, vision
         files_metadata=True,
     )
     model = hub.snapshot / filenames[0]
-    selected = download.PulledModel(path=model, dflash=dflash, context=131056 if dflash else None)
+    selected = download.PulledModel(
+        path=model, dflash=dflash, context=131056 if dflash else None, files=[name.split("/")[-1] for name in filenames],
+        model_id="muse-glimmer-30B", tokenizer="tokenizers/glimmer", worker="muse_glimmer_batching_worker", tool_parser="atem",
+        reasoning_efforts=["low", "medium", "high"],
+    )
     assert download.default_model() == selected
 
     hub.state.unlink()
@@ -222,7 +231,7 @@ def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, mode, vision
         position_table = model.with_name("pos_embed.bin")
         assert options[options.index("--pos-embed-path") + 1] == str(position_table)
         position_table.unlink()
-        assert main(["pull", "1.0", "--list"]) == 0
+        assert main(["pull", "glimmer_1_0", "--list"]) == 0
         assert f"{folder} [recommended] [incomplete]" in capsys.readouterr().out
 
 
@@ -254,7 +263,7 @@ def test_model_catalog_selects_variant_and_platform_location(
       variants:
         text-solo: {repo_id: owner/linux, revision: linux-v2, directory: cpu}
 """)
-    monkeypatch.setattr(download, "resource_path", lambda name: catalog)
+    monkeypatch.setattr(model_catalog, "resource_path", lambda name: catalog)
     monkeypatch.setattr(download.platform, "system", lambda: system)
     monkeypatch.setattr(download.platform, "machine", lambda: machine)
     files(
@@ -302,7 +311,7 @@ def test_model_catalog_selects_variant_and_platform_location(
 @pytest.mark.parametrize(
     ("version", "system", "machine", "message"),
     [
-        ("9.9", "Darwin", "arm64", "Unknown model version '9.9'. Available model versions: 1.0"),
+        ("9.9", "Darwin", "arm64", "Unknown model '9.9'. Available models: glimmer_1_0"),
         ("1.0", "Darwin", "x86_64", "not supported on this platform (darwin-x86_64)"),
         ("1.0", "Linux", "aarch64", "not supported on this platform (linux-aarch64)"),
         ("1.0", "Windows", "AMD64", "not supported on this platform (windows-amd64)"),
@@ -334,8 +343,8 @@ def test_repository_id_is_rejected_before_contacting_hub(hub, capsys, repo_id, v
         args.extend(["--variant", variant])
     assert main(args) == 1
     error = capsys.readouterr().err
-    assert f"Unknown model version {repo_id!r}" in error
-    assert "Available model versions: 1.0" in error
+    assert f"Unknown model {repo_id!r}" in error
+    assert "Available models: glimmer_1_0" in error
     hub.api.model_info.assert_not_called()
     hub.fetch.assert_not_called()
     assert hub.state.read_text() == "/previous/model.pte\n"
@@ -345,7 +354,7 @@ def test_repository_id_is_rejected_before_contacting_hub(hub, capsys, repo_id, v
 def test_invalid_model_version_variant_lists_folder_names_without_downloading(hub, capsys, variant):
     hub.state.parent.mkdir()
     hub.state.write_text("/previous/model.pte\n")
-    assert main(["pull", "1.0", "--variant", variant]) == 1
+    assert main(["pull", "glimmer_1_0", "--variant", variant]) == 1
     error = capsys.readouterr().err
     assert f"Unknown variant {variant!r}" in error
     assert "Available variants: " in error
@@ -435,7 +444,7 @@ def test_forced_download_reports_underlying_hub_error(hub, catalog, failure_at, 
 
     assert main(["pull", "2.0", "--force"]) == 1
     message = capsys.readouterr().err
-    assert "Could not download Muse Glimmer 2.0: 403 Forbidden: access denied" in message
+    assert "Could not download 2.0: 403 Forbidden: access denied" in message
     assert "above error" not in message
     assert hub.state.read_text() == "/previous/model.pte\n"
     assert list(hub.state.parent.iterdir()) == [hub.state]
@@ -487,7 +496,7 @@ def test_deleted_download_has_recovery_hint(hub, catalog, capsys):
     download.pull("2.0").unlink()
     assert main(["serve"]) == 1
     error = capsys.readouterr().err
-    assert "muse-glimmer pull --list" in error
+    assert "muse-inference pull --list" in error
     assert "--model /path/to/model.pte" in error
 
 
@@ -547,7 +556,7 @@ def test_empty_default_does_not_select_current_directory(hub, monkeypatch, capsy
     monkeypatch.chdir(hub.state.parent)
     (hub.state.parent / "unselected.pte").write_bytes(b"model")
     assert main(["serve"]) == 1
-    assert "muse-glimmer pull" in capsys.readouterr().err
+    assert "muse-inference pull" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("override", [None, "cli", "config"])
@@ -640,13 +649,13 @@ def test_list_is_offline_and_can_filter_model_version(hub, tmp_path, monkeypatch
     vision:
       darwin-arm64: {repo_id: owner/repo, revision: v3, directory: vision}
 ''')
-    monkeypatch.setattr(download, "resource_path", lambda _: catalog)
+    monkeypatch.setattr(model_catalog, "resource_path", lambda _: catalog)
     hub.state.parent.mkdir()
     hub.state.write_text("/previous/model.pte\n")
     assert main(["pull", "--list", *([version] if version else [])]) == (1 if version == "missing" else 0)
     output = capsys.readouterr()
     if version == "missing":
-        assert "Unknown model version" in output.err
+        assert "Unknown model" in output.err
         assert not output.out
     else:
         assert "text [recommended]" in output.out
@@ -676,7 +685,7 @@ def test_list_on_unsupported_platform(hub, catalog, monkeypatch, capsys):
 def test_invalid_catalog_reports_error_without_traceback(hub, tmp_path, monkeypatch, capsys, args):
     catalog = tmp_path / "bad.yaml"
     catalog.write_text("invalid: [")
-    monkeypatch.setattr(download, "resource_path", lambda _: catalog)
+    monkeypatch.setattr(model_catalog, "resource_path", lambda _: catalog)
     assert main(["pull", *args]) == 1
     assert "Invalid model catalog" in capsys.readouterr().err
     hub.api.model_info.assert_not_called()
@@ -697,7 +706,7 @@ def test_model_versions_are_exact_catalog_identifiers(hub, tmp_path, monkeypatch
     text:
       darwin-arm64: {repo_id: owner/small, revision: v1, directory: small}
 ''')
-    monkeypatch.setattr(download, "resource_path", lambda _: catalog)
+    monkeypatch.setattr(model_catalog, "resource_path", lambda _: catalog)
     files(hub, "base/model.pte", "small/model.pte")
     assert main(["pull", version]) == 0
     hub.api.model_info.assert_called_once_with(f"owner/{directory}", revision="v1", files_metadata=True)
@@ -845,7 +854,7 @@ def local_models(cached_export, monkeypatch):
         directory: vision
         files: [model.pte, pos_embed.bin]
 ''')
-    monkeypatch.setattr(download, "resource_path", lambda _: catalog)
+    monkeypatch.setattr(model_catalog, "resource_path", lambda _: catalog)
     monkeypatch.setattr(download.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(download.platform, "machine", lambda: "arm64")
     cache.solo, cache.solo_blob = cache.add("solo/model.pte", "solo")
@@ -952,3 +961,105 @@ def test_corrupt_selection_can_be_listed_and_reset_without_deleting_models(local
     assert main(["pull", "--remove"]) == 0
     assert "No model files were removed" in capsys.readouterr().out
     assert cache.solo.exists() and cache.vision.exists() and not cache.state.exists()
+
+
+def test_pull_follows_explicit_alias_target(local_models, capsys, monkeypatch):
+    import yaml
+
+    cache = local_models
+    catalog = cache.state.with_name("models.yaml")
+    variant = yaml.safe_load(catalog.read_text())["1.1-small"]
+    releases = {"glimmer": "glimmer_1_0", "glimmer_1_0": variant}
+    catalog.write_text(yaml.safe_dump(releases))
+    assert main(["pull", "glimmer"]) == 0
+    assert download.default_model().model_id == "glimmer_1_0"
+
+    releases["glimmer_1_5"] = {
+        **variant, "default_variant": "vision",
+        "serving": {"tokenizer": "tokenizers/fixture", "tool_parser": "fixture", "worker": "fixture_worker"},
+    }
+    catalog.write_text(yaml.safe_dump(releases))
+    assert main(["pull", "glimmer"]) == 0
+    assert download.default_model().model_id == "glimmer_1_0"
+
+    releases["glimmer"] = "glimmer_1_5"
+    catalog.write_text(yaml.safe_dump(releases))
+    assert download.default_model().path == cache.solo
+    capsys.readouterr()
+    assert main(["pull", "glimmer", "--list"]) == 0
+    listing = capsys.readouterr().out
+    assert "glimmer_1_5 (aliases: glimmer)" in listing and "glimmer_1_0" not in listing
+    assert download.default_model().model_id == "glimmer_1_0"
+    assert main(["pull", "glimmer"]) == 0
+    selected = download.default_model()
+    assert (selected.path, selected.model_id, selected.tokenizer, selected.tool_parser) == (
+        cache.vision, "glimmer_1_5", "tokenizers/fixture", "fixture",
+    )
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    options = runtime.server_options(*serve.call_args.args)
+    assert options[options.index("--model-id") + 1] == "glimmer_1_5"
+    assert options[options.index("--tool-parser") + 1] == "fixture"
+    assert options[options.index("--hf-tokenizer") + 1].endswith("/tokenizers/fixture")
+    assert options[options.index("--worker-bin") + 1].endswith("/_native/fixture_worker")
+    assert main(["pull", "glimmer_1_0"]) == 0
+    assert download.default_model().path == cache.solo
+    assert main(["pull", "glimmer", "--remove"]) == 0
+    assert cache.solo.exists() and not cache.vision.exists()
+    assert download.default_model().model_id == "glimmer_1_0"
+    cache.api.model_info.assert_not_called()
+    cache.fetch.assert_not_called()
+
+
+def test_unknown_alias_target_reports_catalog_error(local_models, capsys):
+    catalog = local_models.state.with_name("models.yaml")
+    catalog.write_text(catalog.read_text() + "\nglimmer: missing_release\n")
+    assert main(["pull", "glimmer"]) == 1
+    assert "Model alias 'glimmer' points to unknown model 'missing_release'" in capsys.readouterr().err
+    local_models.api.model_info.assert_not_called()
+
+
+def test_variant_serving_overrides_inherit_release_defaults(local_models):
+    import yaml
+
+    catalog = local_models.state.with_name("models.yaml")
+    releases = yaml.safe_load(catalog.read_text())
+    model = releases["1.1-small"]
+    model["serving"] = {
+        "worker": "release_worker", "tokenizer": "release_tokenizer",
+        "tool_parser": "atem", "reasoning_efforts": ["low"],
+    }
+    model["variants"]["solo"]["darwin-arm64"].update(
+        model_id="solo-model", worker="solo_worker", tool_parser="none", reasoning_efforts=[],
+    )
+    catalog.write_text(yaml.safe_dump(releases))
+
+    assert main(["pull", "1.1-small", "--variant", "solo"]) == 0
+    selected = download.default_model()
+    assert selected.model_id == "solo-model"
+    assert selected.worker == "solo_worker"
+    assert selected.tokenizer == "release_tokenizer"
+    assert selected.tool_parser == "none"
+    assert selected.reasoning_efforts == []
+    assert "solo-model" in download.load_catalog().serving_ids()
+
+
+@pytest.mark.parametrize("system,machine", [("Darwin", "arm64"), ("Linux", "x86_64")])
+def test_glimmer_names_resolve_to_the_same_shipped_checkpoints(monkeypatch, system, machine):
+    monkeypatch.setattr(download.platform, "system", lambda: system)
+    monkeypatch.setattr(download.platform, "machine", lambda: machine)
+    pinned = download._model_source("glimmer_1_0")
+    assert download._model_source("glimmer") == download._model_source("1.0") == pinned
+    assert pinned.repo_id == "SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE"
+
+
+def test_remove_selected_export_uses_its_declared_companions(local_models):
+    cache = local_models
+    extra, _ = cache.add("vision/extra.ptd", "extra")
+    catalog = cache.state.with_name("models.yaml")
+    catalog.write_text(catalog.read_text().replace("model.pte, pos_embed.bin]", "model.pte, pos_embed.bin, extra.ptd]"))
+    assert main(["pull", "1.1-small", "--variant", "vision"]) == 0
+    assert main(["pull", "--remove"]) == 0
+    assert not extra.exists() and not cache.positions.exists() and not cache.vision.exists()
+    assert cache.solo.exists()

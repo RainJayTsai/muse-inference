@@ -1,8 +1,16 @@
-# Releasing muse-glimmer
+# Releasing muse-inference
 
 One release version and Git tag cover every supported platform. Each platform
 builds and tests on its own machine; the final jobs collect the wheels and
 publish the same bytes to PyPI and GitHub Releases.
+
+## Adding a model release
+
+Add a canonical entry such as `glimmer_1_5` to `models.yaml` with immutable checkpoint revisions, complete file lists, and a recommended variant for each supported backend. Keep released entries in place. To make Glimmer 1.5 the current release, change the alias line to `glimmer: glimmer_1_5`.
+
+The canonical name is the default OpenAI model ID. Glimmer 1.0 sets `serving.model_id` for existing API clients. A release profile supplies the worker, tokenizer, tool parser and agent reasoning levels. A variant inherits the profile and can override individual fields, including its API ID. An empty `reasoning_efforts` list disables reasoning controls in agent launches.
+
+The shipped adapter in `python/src/muse_inference/glimmer.py` uses the pinned Glimmer worker, chat protocol and export layout. A new checkpoint can reuse that adapter when compatible. A different model family needs its serving implementation packaged and exercised with an installed wheel before it is added to the catalog. Give a changed tokenizer its own directory so a pinned model keeps its original assets.
 
 ## Workflow ownership
 
@@ -11,16 +19,16 @@ publish the same bytes to PyPI and GitHub Releases.
 | [workflows/wheel.yml](workflows/wheel.yml) | Coordinate platforms, require all tests, collect artifacts, request approval, publish and verify both registries. |
 | [workflows/mac_wheel.yml](workflows/mac_wheel.yml) | Build the Mac wheel, check installation on Python 3.11/3.13, run the full suite and a live Metal smoke test. |
 | [workflows/linux_wheel.yml](workflows/linux_wheel.yml) | Build and audit CUDA 13.2 wheels and run installation, full-suite and live GPU tests. |
-| [workflows/wheel-linux-cuda.yml](workflows/wheel-linux-cuda.yml) | Manually validate Linux against a local CUDA model before enabling shared releases. |
+| [workflows/wheel-linux-cuda.yml](workflows/wheel-linux-cuda.yml) | Validate Linux independently on a runner with a local CUDA export. |
 | [release-platforms.json](release-platforms.json) | Required platforms, runner labels, wheel tags, build workflow identities, and download-table descriptions. |
 | [../packaging/release.py](../packaging/release.py) | Artifact metadata, complete-set validation, provenance checks, upload retries and release notes. |
 
-The CUDA implementation and acceptance checklist are in [CUDA_RELEASE.md](CUDA_RELEASE.md).
-Both `darwin-arm64` and `linux-x86_64-cuda-13_2` are required. There is no
-automatic fallback to a partial platform set.
+Linux CUDA requirements, validation, checkpoint reproduction and the offline
+builder are in **Linux CUDA** below. Both `darwin-arm64` and
+`linux-x86_64-cuda-13_2` are required. There is no automatic fallback to a
+partial platform set.
 
-`wheel.yml` retains its name because PyPI Trusted Publishing is configured for
-that filename and the `pypi` environment. Platform workflows are reusable
+Register the `wheel.yml` filename and the `pypi` environment with PyPI as described under **Publish**. Platform workflows are reusable
 `workflow_call` workflows, called from the same commit as the coordinator.
 They do not publish independently.
 
@@ -31,19 +39,17 @@ runners alive through the published-installation checks.
 
 ## Artifact contract
 
-Each build uploads an Actions artifact named `muse-glimmer-<platform>` containing:
+Each build uploads an Actions artifact named `muse-inference-<platform>` containing:
 
 - Exactly one standard Python `.whl` file.
 - `release.json`: package version, source commit/ref, ExecuTorch gitlink, platform,
   wheel filename, size and SHA-256. Generate it with `packaging/release.py record`.
 - `SHA256SUMS` for that wheel.
 
-The current wheel tag is `py3-none-macosx_26_0_arm64`; the native worker and Metal
+The Mac wheel tag is `py3-none-macosx_26_0_arm64`; the native worker and Metal
 library target macOS 26.2, which the CLI checks before serving. Python 3.11+ is
 required. ExecuTorch remains pinned by its exact gitlink, not a moving branch.
-Linux wheels may use compressed platform tags (for example,
-`py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64`). Their expanded tags must
-match the wheel metadata and must not overlap another platform's tags.
+The coordinated Linux release uses `py3-none-manylinux_2_34_x86_64`. The separate offline builder targets manylinux 2.28. The release manifest records the exact tag expected for each platform.
 
 Build workflows attest their wheels, including on non-publishing manual runs.
 Verification checks the platform's reusable workflow identity, workflow commit,
@@ -62,8 +68,7 @@ runner account's filesystem permissions. Temporary workspaces are not a sandbox.
 
 All machines need Python 3.11+, Git and an authenticated [GitHub CLI](https://cli.github.com/).
 Registration requires repository administration access. The Mac additionally
-needs macOS 26.2+, Xcode/Metal and a macOS 26.2+ SDK. Linux's GPU, driver, CUDA
-and glibc baseline must be established by the CUDA owner before enabling it.
+needs macOS 26.2+, Xcode/Metal and a macOS 26.2+ SDK. The Linux runner needs the CUDA 13.2 toolkit, a compatible driver and GPU, and an x86-64-v3 CPU for Glimmer checkpoints. The wheel ABI and validation hardware are in **Linux CUDA** below.
 
 ```sh
 gh auth login
@@ -75,10 +80,124 @@ The runner helper verifies the GitHub runner archive's checksum and registers
 it with a label unique to this workflow run. It supports macOS arm64, Linux
 x86_64 and Linux aarch64. Extra `--label` values declare capabilities; they do
 not install or verify CUDA. Actual GPU validation belongs in the Linux workflow.
+On Linux the helper preserves `CUDA_HOME`, `CUDA_PATH` and `CUDACXX`, adds
+discoverable `nvcc` and `nvidia-smi` directories to `PATH`, and forwards
+`MUSE_INFERENCE_CXX_RUNTIME_DIR` when the build needs a GNU C++ runtime outside
+the compiler's default library directory.
 
-The Mac smoke test pulls model `1.0`'s recommended variant (currently DFlash2).
+The Mac smoke test pulls model `glimmer_1_0`'s recommended variant (currently DFlash2).
 Allow roughly 20 GB for cached weights and sufficient memory. Smoke tests reuse
 the machine's Hugging Face cache but isolate selection state and use a free port.
+
+## Linux CUDA
+
+### Platform and checkpoints
+
+The wheel requires Python 3.11+, glibc 2.34+, an x86-64-v2 CPU for its native
+payload, and an NVIDIA driver supporting CUDA 13.2. The wheel tag encodes only
+the glibc ABI; the CPU and GPU requirements are separate. Glimmer 1.0's
+AOTInductor checkpoints require an x86-64-v3 CPU. The validated hardware is an
+80 GB A100 (sm80). Ada, RTX 5090 and other architectures are not validated:
+claim support only after a prefill and live-generation test on that
+architecture.
+
+Auditwheel repairs the raw wheel to `manylinux_2_34_x86_64` and verifies the
+glibc ABI. Its ISA check is disabled because it assumes x86-64-v1;
+`packaging/check_wheel.py` enforces the x86-64-v2 maximum instead. The checker
+also inspects ELF dependencies, loader diagnostics including unresolved symbol
+versions, bundled-library placement, and runtime search paths.
+
+The wheel bundles the GNU C++ runtime. Installing and serving need no PyTorch,
+compiler, or CUDA toolkit, only the NVIDIA driver. Source builds use PyTorch
+2.15.0 with CUDA 13.2 for code generation and native headers.
+
+`glimmer_1_0` has five CUDA variants in `models.yaml`. The recommended 17G
+image-and-text DFlash2 export uses a 131,056-token context. The four earlier
+text-only exports cover 17G and Dynamic with DFlash2 or solo decoding. Those
+four were validated on A100 with static widths 1, 2, 4, 8, 16, 32 and 64,
+dynamic widths 65 and 512, and eight concurrent short requests. Their export
+commands and validation details are recorded with the
+[text-only checkpoints](https://huggingface.co/SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE/tree/59b51f6dac8f13920ef8fef494210dc1da2339bc).
+The catalog records the image checkpoint's separate revision.
+
+### Validation
+
+Both Python 3.11 and 3.13 verify binary-only installation and run the full
+suite. Python 3.13 also runs two live tests with the installed wheel:
+
+- `packaging/smoke_wheel.py` serves the runner's configured export at a
+  4,096-token context and covers tools, streaming, session isolation, cache
+  reuse, and disconnect recovery.
+- `packaging/smoke_image_wheel.py --cuda-default` pulls `glimmer_1_0`, serves
+  it with catalog defaults, verifies the worker arguments, and generates
+  answers for two distinct images.
+
+Known gap: no CI job sends a full-length request. The smoke test caps context
+at 4,096 tokens, and the image test uses the catalog context with short
+prompts. Verify a near-128K request manually on the A100 before claiming
+full-length coverage.
+
+### Reproducing the 17G text-solo export
+
+The published checkpoints were exported with ExecuTorch `e735e903`. The
+commands below run the same 17G text-solo recipe with the package's current
+ExecuTorch pin. The script defaults (`--forward-sizes 1,4`, `--max-kv-seqs 16`)
+match CI's smaller configuration, so the overrides are required. This recipe
+covers the text-solo variant only; record the image variant's recipe with its
+checkpoint before regenerating it.
+
+Check that `"${CUDA_HOME:-/usr/local/cuda-13.2}/bin/nvcc" --version` reports
+CUDA 13.2 before starting. The exporter reads the compiler version after
+writing the PTE and PTD. If that lookup fails, the directory can contain
+binaries without `provenance.json`. Correct `CUDA_HOME` and retry with a fresh
+`--output-dir`. The exporter refuses to overwrite existing artifacts.
+
+```sh
+hf download meta-models/Muse-Glimmer-30B-GGUF \
+  Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf \
+  --revision b44f1072cf75e918a1b82a3a17b45c4389b076e7 --local-dir models
+ET_CUDA_TARGET_SMEM_BYTES=101376 ATEN_CPU_CAPABILITY=avx2 TORCHINDUCTOR_CPP_MARCH=x86-64-v3 \
+  python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf \
+  --forward-sizes 1,2,4,8,16,32,64 --max-kv-seqs 24
+```
+
+The exporter verifies the source checksum and writes the PTE, its companion
+PTD, and `provenance.json`. For the cell-layout export with 131072 shared KV
+cells, four live sessions, eight cached prefixes, and four capture slots leave
+8191 tokens per slot after reserving one padding cell.
+
+### Offline manylinux builder
+
+Run `python packaging/build_manylinux.py --prepare-only` on a connected Linux
+x86-64 host. It downloads the CPython 3.11 build wheels, initializes the pinned
+ExecuTorch CUDA submodules, and packages their sources with the STB image and
+resize headers and license from ExecuTorch's CMake pin. To supply a trusted
+local copy of STB, set `MUSE_INFERENCE_STB_INCLUDE_DIR` during preparation.
+Preparation records the muse-inference source fingerprint and archive checksum.
+Repeat preparation after switching commits or editing the package sources.
+
+This standalone builder targets manylinux 2.28. Coordinated PyPI releases use
+the manylinux 2.34 wheel from `linux_wheel.yml`.
+
+With the manylinux image preloaded and CUDA 13.2 installed, run
+`python packaging/build_manylinux.py`. The container builds from the prepared
+archive with networking disabled. Use the same `--wheelhouse` path for both
+commands if you override the default.
+
+### Changing the CUDA baseline
+
+- pip tags encode OS, architecture and Python, not CUDA versions. Keep one
+  CUDA baseline per Linux architecture; two baselines must not produce the
+  same wheel filename or compatibility tag.
+- Renaming a wheel does not establish manylinux compatibility. Audit the ABI
+  and CPU baseline before recording or attesting.
+- Update the `release-platforms.json` entry (identifier, runner labels,
+  `wheel_tag`, requirements) and the coordinator's Linux condition together.
+- Claim a new baseline or GPU architecture only after real-hardware
+  validation: clean build, binary-only installation, the full suite on Python
+  3.11/3.13, and live smoke tests on the target GPU and driver.
+- Keep the ExecuTorch pin coordinated across platforms. The model recipe lives
+  in the pinned submodule.
 
 ## Run without publishing
 
@@ -111,30 +230,33 @@ python packaging/release_runner.py RUN_ID --label cuda-13_2
 ```
 
 For coordinated releases, set the repository Actions variable
-`MUSE_GLIMMER_CUDA_MODEL_PATH` to the absolute path of the CUDA export on the
+`MUSE_INFERENCE_CUDA_MODEL_PATH` to the absolute path of the CUDA export on the
 Linux test runner. Tagged builds use that path. To override it on a manual run
 of `wheel.yml`, pass `-f cuda-model-path=/absolute/path/to/cuda-export`.
 
-This builds and attests the wheel, tests installation on Python 3.11/3.13, and
-runs live generation on Python 3.13. It uploads
-`muse-glimmer-linux-x86_64-cuda-13_2` without publishing. The build produces a raw wheel, audits its ABI with auditwheel, and publishes
-`manylinux_2_34_x86_64`. The CPU minimum remains x86-64-v2; the wheel checker
-rejects higher ISA requirements while auditwheel checks the glibc ABI.
-The GNU C++ runtime is bundled. Shared releases record manifests and checksums
-through the coordinator's artifact contract.
+The Linux workflow builds and attests the wheel, tests installation on Python
+3.11 and 3.13, and runs the live smoke and image tests on Python 3.13. It
+uploads the `muse-inference-linux-x86_64-cuda-13_2` Actions artifact. Wheel
+ABI, checker coverage, and live-test details are in **Linux CUDA** above.
+Shared releases record manifests and checksums through the coordinator's
+artifact contract.
 
 ## Publish
 
-Start from an up-to-date `main`, with all intended source and workflow changes
-committed. Both machines must build the same tagged commit and pinned submodule.
-Set the same new, unused version in `pyproject.toml` and
-`python/src/muse_glimmer/__init__.py`.
+Before the first release, set up the GitHub repository named in `setup.py` and point the release checkout's `origin` at it. Configure the GitHub `pypi` environment and its reviewer. In PyPI, add a pending trusted publisher for a new project or a trusted publisher for an existing project, using these values.
+
+| Field | Value |
+| --- | --- |
+| Owner | `mergennachin` |
+| Repository | `muse-inference` |
+| Workflow | `wheel.yml` |
+| Environment | `pypi` |
+
+Start with all source and workflow changes committed on `main`. Set the same unused version in `pyproject.toml` and `python/src/muse_inference/__init__.py`. The initial version is `0.1.0.dev0`. After committing any version change, tag the release commit and push it to the configured remote.
 
 ```sh
 release_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-git add pyproject.toml python/src/muse_glimmer/__init__.py
-git commit -m "Release ${release_version}"
-git tag -a "v${release_version}" -m "muse-glimmer ${release_version}"
+git tag -a "v${release_version}" -m "muse-inference ${release_version}"
 git push --atomic origin main "v${release_version}"
 gh run list --workflow wheel.yml --branch "v${release_version}"
 python packaging/release_runner.py RUN_ID
@@ -144,17 +266,7 @@ Start the Linux runner against that same run. Jobs can begin as
 machines become available, but publication waits for all of them. A permanently
 missing runner leaves the release queued rather than silently dropping a platform.
 
-When validation succeeds, inspect the artifact summaries, then approve GitHub's
-protected **pypi** deployment. Trusted Publishing remains configured as:
-
-| Field | Value |
-| --- | --- |
-| Owner | `mergennachin` |
-| Repository | `muse-glimmer` |
-| Workflow | `wheel.yml` |
-| Environment | `pypi` |
-
-No PyPI API token is needed. After upload, each platform downloads its own wheel
+When validation succeeds, inspect the artifact summaries and approve the GitHub **pypi** deployment. After upload, each platform downloads its own wheel
 from PyPI, verifies bytes/provenance and tests installation on that platform.
 Only when every platform succeeds does the final job publish a GitHub Release,
 with all wheels, a download table and combined checksums. `.devN` releases are

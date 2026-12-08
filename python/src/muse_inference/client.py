@@ -1,4 +1,4 @@
-"""Synchronous Python client for a running Muse Glimmer server."""
+"""Synchronous Python client for a running muse-inference server."""
 
 import base64
 import json
@@ -7,22 +7,22 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .constants import MODEL_ID, TIMINGS_HEADER
+from .constants import TIMINGS_HEADER
 
 
-class Glimmer:
-    """Connect to the OpenAI-compatible API exposed by `muse-glimmer serve`."""
+class Client:
+    """Connect to the OpenAI-compatible API exposed by `muse-inference serve`."""
 
     def __init__(
         self,
         *,
         base_url: str | None = None,
-        model: str = MODEL_ID,
+        model: str | None = None,
         timeout: float | None = 300.0,
         timings: bool = False,
     ):
         if base_url is None:
-            base_url = os.environ.get("MUSE_GLIMMER_BASE_URL", "http://127.0.0.1:8000/v1")
+            base_url = os.environ.get("MUSE_INFERENCE_BASE_URL", "http://127.0.0.1:8000/v1")
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
@@ -79,8 +79,10 @@ class Glimmer:
         import httpx
 
         if options.get("stream"):
-            raise ValueError("Glimmer.chat() requires stream=False.")
-        body = {"model": self.model, **options, "messages": messages}
+            raise ValueError("Client.chat() requires stream=False.")
+        body = {**options, "messages": messages}
+        if self.model is not None:
+            body.setdefault("model", self.model)
         try:
             response = httpx.post(
                 f"{self.base_url}/chat/completions",
@@ -91,7 +93,7 @@ class Glimmer:
             )
         except httpx.ConnectError as error:
             raise httpx.ConnectError(
-                f"Could not connect to {self.base_url}. Start `muse-glimmer serve` "
+                f"Could not connect to {self.base_url}. Start `muse-inference serve` "
                 "or check the client's base_url.",
                 request=error.request,
             ) from error

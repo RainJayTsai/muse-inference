@@ -15,5 +15,5 @@ target/
 *.pte
 *.ptd
 *.gguf
-python/src/muse_glimmer/_vendor/
-python/src/muse_glimmer/_native/
+python/src/muse_inference/_vendor/
+python/src/muse_inference/_native/

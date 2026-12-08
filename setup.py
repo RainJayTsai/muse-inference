@@ -13,13 +13,14 @@ from setuptools.command.build_py import build_py
 from setuptools.command.sdist import sdist
 from setuptools.dist import Distribution
 
+root = Path(__file__).resolve().parent
 SHARED_DATA = (
     "default_config.toml",
     "models.yaml",
-    "tokenizer/tokenizer.json",
-    "tokenizer/tokenizer_config.json",
-    "tokenizer/chat_template.jinja",
-    "tokenizer/README.md",
+    *(
+        str(p.relative_to(root)) for p in sorted((root / "tokenizers").glob("*/*"))
+        if p.is_file() and (p.suffix in {".json", ".jinja"} or p.name == "README.md")
+    ),
 )
 
 
@@ -27,20 +28,21 @@ class BuildPy(build_py):
     def run(self):
         if not self.editable_mode:
             # Removed modules and native assets must not survive a previous build.
-            package = Path(self.build_lib) / "muse_glimmer"
-            if package.exists():
-                shutil.rmtree(package)
+            for name in ("muse_inference", "muse_glimmer"):
+                package = Path(self.build_lib) / name
+                if package.is_dir():
+                    shutil.rmtree(package)
         super().run()
         if not self.editable_mode:
             for name in SHARED_DATA:
-                destination = Path(self.build_lib) / "muse_glimmer" / name
+                destination = Path(self.build_lib) / "muse_inference" / name
                 self.mkpath(str(destination.parent))
                 self.copy_file(str(Path(__file__).parent / name), str(destination))
 
     def get_outputs(self, include_bytecode=1):
         outputs = super().get_outputs(include_bytecode)
         for name in SHARED_DATA:
-            path = str(Path(self.build_lib) / "muse_glimmer" / name)
+            path = str(Path(self.build_lib) / "muse_inference" / name)
             if path not in outputs:
                 outputs.append(path)
         return outputs
@@ -49,7 +51,7 @@ class BuildPy(build_py):
         return {
             **super().get_output_mapping(),
             **{
-                str(Path(self.build_lib) / "muse_glimmer" / name): str(Path(__file__).parent / name)
+                str(Path(self.build_lib) / "muse_inference" / name): str(Path(__file__).parent / name)
                 for name in SHARED_DATA
             },
         }
@@ -100,14 +102,13 @@ class PlatformWheel(bdist_wheel):
         if platform.system() == "Linux" and platform.machine() == "x86_64":
             return "py3", "none", "linux_x86_64"
         # pip uses major-only compatibility tags for macOS 11+.
-        major = metadata["tool"]["muse-glimmer"]["macos-deployment-target"].split(".")[0]
+        major = metadata["tool"]["muse-inference"]["macos-deployment-target"].split(".")[0]
         return "py3", "none", f"macosx_{major}_0_arm64"
 
 
-root = Path(__file__).parent
 metadata = tomllib.loads((root / "pyproject.toml").read_text())
 version = metadata["project"]["version"]
-repository = "https://github.com/mergennachin/muse-glimmer"
+repository = "https://github.com/mergennachin/muse-inference"
 source_url = f"{repository}/tree/v{version}"
 # Use the same installation instructions on GitHub and PyPI.
 readme = (root / "README.md").read_text()

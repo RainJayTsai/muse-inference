@@ -30,18 +30,22 @@ def check_cxx_runtime(library: Path) -> None:
     if not provides_cxx_runtime(library):
         raise ValueError(
             f"CUDA AOTI models require {CXX_RUNTIME_VERSION}; {library} does not provide it. "
-            "Set MUSE_GLIMMER_CXX_RUNTIME_DIR to a GCC 12+ runtime directory."
+            "Set MUSE_INFERENCE_CXX_RUNTIME_DIR to a GCC 12+ runtime directory."
         )
 
 
 def dependencies(binary: Path, *, isolated: bool = False) -> dict[str, Path]:
     env = os.environ.copy()
+    env["LC_ALL"] = "C"
     env.pop("LD_PRELOAD", None)
     if isolated:
         env.pop("LD_LIBRARY_PATH", None)
     result = subprocess.run(
         ["ldd", str(binary)], env=env, capture_output=True, text=True, check=True
     )
+    for line in (result.stdout + "\n" + result.stderr).splitlines():
+        if re.search(r"\bversion .+? not found\b", line):
+            raise ValueError(f"Unresolved native symbol version for {binary}: {line.strip()}")
     libraries = {}
     for line in result.stdout.splitlines():
         missing = re.match(r"\s*(\S+) => not found", line)
@@ -80,7 +84,7 @@ def bundle(worker: Path, native: Path) -> list[Path]:
     check_elf(worker)
     native.mkdir(parents=True, exist_ok=True)
     pending = {worker.name: worker, **dependencies(worker)}
-    runtime = os.environ.get("MUSE_GLIMMER_CXX_RUNTIME_DIR")
+    runtime = os.environ.get("MUSE_INFERENCE_CXX_RUNTIME_DIR")
     runtime = Path(runtime).expanduser().resolve() if runtime else None
     copied = {}
     while pending:

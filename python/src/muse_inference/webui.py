@@ -17,13 +17,13 @@ from platformdirs import user_data_path
 
 from .config import Settings
 from .launch import _stop_server, _terminate
-from .runtime import MODEL_ID, bind_server, serve, supports_images
+from .runtime import bind_server, serve, supports_images
 
 WEBUI_PORT = 8080
 STARTUP_TIMEOUT = 300
 
 
-def _environment(data: Path, origin: str, webui_origin: str, model: Path) -> dict[str, str]:
+def _environment(data: Path, origin: str, webui_origin: str, model: Path, model_id: str) -> dict[str, str]:
     images = supports_images(model)
     env = os.environ.copy()
     # Keep the separate installation and its persistent key independent of the caller.
@@ -51,7 +51,7 @@ def _environment(data: Path, origin: str, webui_origin: str, model: Path) -> dic
         OPENAI_API_CONFIGS=json.dumps(
             {"0": {"auth_type": "none", "headers": {"x-session-affinity": "{{CHAT_ID}}"}}}
         ),
-        DEFAULT_MODELS=MODEL_ID,
+        DEFAULT_MODELS=model_id,
         DEFAULT_MODEL_METADATA=json.dumps(
             {
                 "capabilities": {
@@ -82,7 +82,7 @@ def _environment(data: Path, origin: str, webui_origin: str, model: Path) -> dic
             raise ValueError("WEBUI_BANNERS must be a JSON list of banner objects") from error
         if not isinstance(banners, list) or not all(isinstance(b, dict) for b in banners):
             raise ValueError("WEBUI_BANNERS must be a JSON list of banner objects")
-        notice_id = "glimmer-one-image"
+        notice_id = "muse-inference-one-image"
         banners = [b for b in banners if b.get("id") != notice_id]
         banners.append({
             "id": notice_id,
@@ -125,7 +125,7 @@ def launch_open_webui(model: Path, settings: Settings) -> int:
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(settings.host, settings.host)
     origin = f"http://{'[' + host + ']' if ':' in host else host}:{settings.port}"
     webui_origin = f"http://127.0.0.1:{WEBUI_PORT}"
-    data = user_data_path("muse-glimmer", appauthor=False) / "open-webui"
+    data = user_data_path("muse-inference", appauthor=False) / "open-webui"
     data.mkdir(parents=True, exist_ok=True, mode=0o700)
     log_path = data / "webui.log"
 
@@ -133,7 +133,7 @@ def launch_open_webui(model: Path, settings: Settings) -> int:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("Open WebUI is already running through muse-glimmer.") from None
+            raise ValueError("Open WebUI is already running through muse-inference.") from None
         # Reserve both ports while the model loads. The WebUI CLI binds its own socket.
         with bind_server("127.0.0.1", WEBUI_PORT, fixed_port=True) as webui_listener:
             with bind_server(settings.host, settings.port) as listener:
@@ -152,7 +152,7 @@ def launch_open_webui(model: Path, settings: Settings) -> int:
                             [
                                 sys.executable,
                                 "-m",
-                                "muse_glimmer.webui",
+                                "muse_inference.webui",
                                 str(model.absolute()),
                                 settings.model_dump_json(),
                                 str(listener.fileno()),
@@ -167,7 +167,7 @@ def launch_open_webui(model: Path, settings: Settings) -> int:
                         webui = subprocess.Popen(
                             [binary, "serve", "--host", "127.0.0.1", "--port", str(WEBUI_PORT)],
                             cwd=data,
-                            env=_environment(data, origin, webui_origin, model),
+                            env=_environment(data, origin, webui_origin, model, settings.model_id),
                             start_new_session=True,
                             stdin=subprocess.DEVNULL,
                             stdout=log,

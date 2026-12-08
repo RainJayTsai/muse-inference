@@ -4,9 +4,9 @@ build-backend = "_build_backend"
 backend-path = ["build_backend"]
 
 [project]
-name = "muse-glimmer"
-version = "0.1.0.dev16"
-description = "Serve Muse Glimmer locally"
+name = "muse-inference"
+version = "0.1.0.dev0"
+description = "First-party standalone inference engine for running Meta's Muse models locally"
 dynamic = ["readme", "urls"]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -29,20 +29,20 @@ dependencies = [
 dev = ["pytest>=8,<10", "build>=1.2,<2", "setuptools>=77", "wheel>=0.45", "ruff>=0.9"]
 
 [project.scripts]
-muse-glimmer = "muse_glimmer.cli:main"
+muse-inference = "muse_inference.cli:main"
 
-[tool.muse-glimmer]
+[tool.muse-inference]
 macos-deployment-target = "26.2"
 
 [tool.setuptools.packages.find]
 where = ["python/src"]
-include = ["muse_glimmer*"]
+include = ["muse_inference*"]
 
 [tool.setuptools]
 include-package-data = false
 
 [tool.setuptools.package-data]
-muse_glimmer = ["pi.mjs", "omp.mjs", "opencode/*.js", "_native/*", "_vendor/**/*.jinja", "_vendor/LICENSE", "_vendor/provenance.json"]
+muse_inference = ["pi.mjs", "omp.mjs", "opencode/*.js", "_native/*", "_vendor/**/*.jinja", "_vendor/LICENSE", "_vendor/provenance.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -50,6 +50,7 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
+extend-exclude = ["third-party/executorch", "python/src/muse_inference/_vendor"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]

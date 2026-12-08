@@ -8,8 +8,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from muse_glimmer import runtime
-from muse_glimmer.config import load_settings
+from muse_inference import runtime
+from muse_inference.config import load_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,6 +59,16 @@ def test_macos_keeps_mlx_and_dflash_defaults(tmp_path, monkeypatch):
     assert options[options.index("--backend") + 1] == "mlx"
     assert "--data-path" not in options
     assert "--dflash" in options
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_ldd_missing_symbol_version_is_an_error_at_exit_zero(monkeypatch, stream):
+    result = subprocess.CompletedProcess(["ldd"], 0, stdout="", stderr="")
+    setattr(result, stream, "worker: libstdc++.so.6: version `GLIBCXX_3.4.30' not found (required by worker)\n")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: result)
+    dependencies = runpy.run_path(str(ROOT / "packaging/linux.py"))["dependencies"]
+    with pytest.raises(ValueError, match="GLIBCXX_3.4.30"):
+        dependencies(Path("worker"))
 
 
 @pytest.mark.skipif(platform.system() != "Linux", reason="ELF test")

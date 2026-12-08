@@ -22,7 +22,7 @@ TAG = "manylinux_2_28_x86_64"
 
 
 def prepare_stb(recipe: Path, dest: Path) -> None:
-    override = os.environ.get("MUSE_GLIMMER_STB_INCLUDE_DIR")
+    override = os.environ.get("MUSE_INFERENCE_STB_INCLUDE_DIR")
     if override:
         source = Path(override).resolve()
     else:
@@ -60,10 +60,10 @@ def package_source_id(root: Path, wheelhouse: Path) -> str:
         files = {root / os.fsdecode(name) for name in listing.split(b"\0") if name}
     else:
         # An extracted sdist carries setuptools' manifest, including package data.
-        manifest = root / "python/src/muse_glimmer.egg-info/SOURCES.txt"
+        manifest = root / "python/src/muse_inference.egg-info/SOURCES.txt"
         files = {root / name for name in manifest.read_text().splitlines()}
         # setuptools discovers new modules too when rebuilding from a modified sdist.
-        for name in ("python/src/muse_glimmer", "build_backend", "packaging", "tokenizer", "tests"):
+        for name in ("python/src/muse_inference", "build_backend", "packaging", "tokenizers", "tests"):
             files.update((root / name).rglob("*"))
     for file in sorted(files):
         relative = file.relative_to(root)
@@ -87,13 +87,13 @@ def package_source_id(root: Path, wheelhouse: Path) -> str:
 def archive_record(archive: Path, source_id: str) -> dict[str, str]:
     with archive.open("rb") as stream:
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-    return {"muse_glimmer_source_id": source_id, "archive_sha256": checksum}
+    return {"muse_inference_source_id": source_id, "archive_sha256": checksum}
 
 
 def source_archive(wheelhouse: Path, source_id: str) -> Path:
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     revision = runpy.run_path(str(ROOT / "packaging/source.py"))["source_metadata"]()["revision"]
-    return wheelhouse / revision / source_id / f"muse_glimmer-{version}.tar.gz"
+    return wheelhouse / revision / source_id / f"muse_inference-{version}.tar.gz"
 
 
 def prepare(wheelhouse: Path) -> None:
@@ -125,7 +125,7 @@ def prepare(wheelhouse: Path) -> None:
         subprocess.run([python, "setup.py", "sdist", "--cuda-stb-dir", str(stage / "stb"),
                         "--dist-dir", str(stage)], cwd=ROOT, check=True)
         if source_archive(wheelhouse, package_source_id(ROOT, wheelhouse)) != archive:
-            raise RuntimeError("Muse-Glimmer sources changed during preparation. Rerun --prepare-only.")
+            raise RuntimeError("muse-inference sources changed during preparation. Rerun --prepare-only.")
         record = stage / "source.json"
         record.write_text(json.dumps(archive_record(stage / archive.name, source_id)) + "\n")
         (stage / archive.name).replace(archive)
@@ -139,7 +139,7 @@ def build(image: str, wheelhouse: Path, output: Path) -> None:
     archive = source_archive(wheelhouse, source_id)
     record = archive.parent / "source.json"
     if not archive.is_file() or not record.is_file() or not list(wheelhouse.glob("torch-*.whl")):
-        raise RuntimeError("Run --prepare-only for this Muse-Glimmer checkout to stage its sources and dependencies.")
+        raise RuntimeError("Run --prepare-only for this muse-inference checkout to stage its sources and dependencies.")
     if json.loads(record.read_text()) != archive_record(archive, source_id):
         raise RuntimeError("Prepared archive differs from this checkout or its checksum. Rerun --prepare-only.")
     subprocess.run(["podman", "image", "exists", image], check=True)
@@ -160,15 +160,15 @@ def build(image: str, wheelhouse: Path, output: Path) -> None:
         "--volume", f"{cache}:/native-cache:rw",
         "--volume", f"{output}:/output:rw",
         "--env", "CUDA_HOME=/usr/local/cuda-13.2",
-        "--env", "MUSE_GLIMMER_STB_INCLUDE_DIR=/tmp/source/third-party/stb",
-        "--env", "MUSE_GLIMMER_BUILD_CACHE=/native-cache",
+        "--env", "MUSE_INFERENCE_STB_INCLUDE_DIR=/tmp/source/third-party/stb",
+        "--env", "MUSE_INFERENCE_BUILD_CACHE=/native-cache",
         "--env", "TORCH_CUDA_ARCH_LIST=" + os.environ.get("TORCH_CUDA_ARCH_LIST", "8.0 8.6 8.9 9.0 10.0 12.0+PTX"),
         "--env", "CMAKE_BUILD_PARALLEL_LEVEL=" + os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "8"),
     ]
-    runtime = os.environ.get("MUSE_GLIMMER_CXX_RUNTIME_DIR")
+    runtime = os.environ.get("MUSE_INFERENCE_CXX_RUNTIME_DIR")
     if runtime:
         command.extend(["--volume", f"{Path(runtime).resolve()}:/inputs/cxx-runtime:ro",
-                        "--env", "MUSE_GLIMMER_CXX_RUNTIME_DIR=/inputs/cxx-runtime"])
+                        "--env", "MUSE_INFERENCE_CXX_RUNTIME_DIR=/inputs/cxx-runtime"])
     script = """set -eu
 export PATH="$CUDA_HOME/bin:$PATH"
 /opt/python/cp311-cp311/bin/python -m venv /tmp/build-env

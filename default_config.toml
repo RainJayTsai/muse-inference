@@ -1,13 +1,23 @@
 # Serving defaults. Top-level settings apply to both backends.
 # Within this file or a --config file, the active backend's table overrides the top level.
 # Precedence: CLI flags > explicit --config file > pulled model defaults > this file.
-# Config files are read in place. Relative paths use the current directory.
-# Example: muse-glimmer serve --model /path/model.pte --config ./config.toml
+# Relative model paths use the current directory. Relative tokenizer paths use
+# the package resources. Worker names refer to executables in the package.
+# Example: muse-inference serve --model /path/model.pte --config ./config.toml
 
 # Local .pte file or directory containing exactly one .pte (not recursive).
 # Alternatively, pass --model. If neither is set, serve uses
-# the model from the last successful muse-glimmer pull (without downloading).
+# the model from the last successful muse-inference pull (without downloading).
 # model = "/absolute/path/to/model.pte"
+
+# Serving profile for an explicit --model path or an older saved selection.
+# Catalog models supply their own API ID and can override these assets.
+model_id = "muse-glimmer-30B"
+tokenizer = "tokenizers/glimmer"
+worker = "muse_glimmer_batching_worker"
+tool_parser = "atem"
+# Agent reasoning controls for a local Glimmer export, in order of preference.
+reasoning_efforts = ["low", "medium", "high"]
 
 # Listening address and port. 127.0.0.1 accepts local connections only.
 host = "127.0.0.1"

@@ -23,7 +23,7 @@ jobs:
       - Linux
       - X64
       - cuda-13_2
-      - muse-glimmer-${{ github.run_id }}
+      - muse-inference-${{ github.run_id }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -39,10 +39,10 @@ jobs:
           enable-cache: false
       - name: Build CUDA 13.2 wheel
         env:
-          MUSE_GLIMMER_MODEL_PATH: ${{ inputs.model-path }}
+          MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
         run: |
-          if [[ "$MUSE_GLIMMER_MODEL_PATH" != /* ]]; then
-            echo '::error::Supply an absolute CUDA model path or set the MUSE_GLIMMER_CUDA_MODEL_PATH repository variable for tagged releases.'
+          if [[ "$MUSE_INFERENCE_MODEL_PATH" != /* ]]; then
+            echo '::error::Supply an absolute CUDA model path or set the MUSE_INFERENCE_CUDA_MODEL_PATH repository variable for tagged releases.'
             exit 1
           fi
           export PATH="$CUDA_HOME/bin:$PATH"
@@ -60,7 +60,7 @@ jobs:
           subject-path: dist/*.whl
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: muse-glimmer-${{ env.RELEASE_PLATFORM }}
+          name: muse-inference-${{ env.RELEASE_PLATFORM }}
           path: |
             dist/*.whl
             dist/release.json
@@ -74,7 +74,7 @@ jobs:
       - Linux
       - X64
       - cuda-13_2
-      - muse-glimmer-${{ github.run_id }}
+      - muse-inference-${{ github.run_id }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -92,7 +92,7 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: muse-glimmer-${{ env.RELEASE_PLATFORM }}
+          name: muse-inference-${{ env.RELEASE_PLATFORM }}
           path: dist
       - name: Verify binary-only installation
         run: python packaging/check_wheel.py --install dist/*.whl
@@ -107,9 +107,9 @@ jobs:
         run: python -m pytest tests -q --junitxml=reports/pytest.xml
       - name: Smoke test the installed wheel with a live model
         if: matrix.python == '3.13'
-        run: python packaging/smoke_wheel.py --model "$MUSE_GLIMMER_MODEL_PATH"
+        run: python packaging/smoke_wheel.py --model "$MUSE_INFERENCE_MODEL_PATH"
         env:
-          MUSE_GLIMMER_MODEL_PATH: ${{ inputs.model-path }}
+          MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
       - name: Pull and serve the default CUDA image model with the installed wheel
         if: matrix.python == '3.13'
         run: python -I packaging/smoke_image_wheel.py --wheel dist/*.whl --cuda-default --output reports/cuda-default-image

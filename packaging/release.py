@@ -77,7 +77,7 @@ def digest(path: Path) -> str:
 
 def inspect_wheel(wheel: Path, platform: str, release: dict) -> dict:
     tag = platforms()[platform]["wheel_tag"]
-    expected = f"muse_glimmer-{release['version']}-{tag}.whl"
+    expected = f"muse_inference-{release['version']}-{tag}.whl"
     if wheel.name != expected:
         raise ValueError(f"Expected {expected}, got {wheel.name}")
     with zipfile.ZipFile(wheel) as archive:
@@ -88,13 +88,13 @@ def inspect_wheel(wheel: Path, platform: str, release: dict) -> dict:
             return archive.read(names[0]).decode()
 
         metadata = Parser().parsestr(one(".dist-info/METADATA"))
-        if metadata["Name"] != "muse-glimmer" or metadata["Version"] != release["version"]:
+        if metadata["Name"] != "muse-inference" or metadata["Version"] != release["version"]:
             raise ValueError(f"Package metadata differs from the release: {wheel.name}")
         headers = Parser().parsestr(one(".dist-info/WHEEL")).get_all("Tag", [])
         actual_tags = {value for header in headers for value in wheel_tags(header)}
         if actual_tags != wheel_tags(tag):
             raise ValueError(f"Wheel tags differ from the platform: {wheel.name}")
-        provenance = json.loads(one("muse_glimmer/_vendor/provenance.json"))
+        provenance = json.loads(one("muse_inference/_vendor/provenance.json"))
         if provenance["revision"] != release["executorch"] or "local_changes" in provenance:
             raise ValueError(f"Wheel must use the clean, pinned ExecuTorch source: {wheel.name}")
     return dict(platform=platform, filename=wheel.name, sha256=digest(wheel), size=wheel.stat().st_size)
@@ -142,7 +142,7 @@ def plan() -> None:
     release = context()
     builds = []
     for name, entry in platforms().items():
-        job = dict(platform=name, runner=[*entry["runner"], f"muse-glimmer-{os.environ['GITHUB_RUN_ID']}"])
+        job = dict(platform=name, runner=[*entry["runner"], f"muse-inference-{os.environ['GITHUB_RUN_ID']}"])
         builds.append(job)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         for name, value in {"build": {"include": builds}, "platforms": list(platforms())}.items():
@@ -164,12 +164,12 @@ def record(directory: Path, platform: str) -> None:
 
 
 def collect(source: Path, destination: Path, verify_attestations: bool) -> None:
-    required = {f"muse-glimmer-{name}" for name in platforms()}
+    required = {f"muse-inference-{name}" for name in platforms()}
     if {path.name for path in source.iterdir()} != required:
         raise ValueError("Missing or unexpected platform artifacts")
     bundles = []
     for name in platforms():
-        directory = source / f"muse-glimmer-{name}"
+        directory = source / f"muse-inference-{name}"
         manifest = load_bundle(directory, name)
         if verify_attestations:
             attest(directory, manifest)
@@ -188,7 +188,7 @@ def collect(source: Path, destination: Path, verify_attestations: bool) -> None:
 
 def published_files(version: str) -> dict:
     try:
-        with urllib.request.urlopen(f"https://pypi.org/pypi/muse-glimmer/{version}/json", timeout=30) as response:
+        with urllib.request.urlopen(f"https://pypi.org/pypi/muse-inference/{version}/json", timeout=30) as response:
             return {entry["filename"]: entry for entry in json.load(response)["urls"]}
     except urllib.error.HTTPError as error:
         if error.code == 404:
@@ -289,11 +289,11 @@ def github_release(directory: Path) -> None:
         url = f"https://github.com/{repo}/releases/download/{tag}/{entry['filename']}"
         rows.append(f"| `{name}` — {info['description']} | {info['requirements']} | [Prebuilt wheel]({url}) |")
     notes = (
-        "Serve Muse Glimmer locally.\n\n```sh\npip install --pre --upgrade muse-glimmer\n"
-        "muse-glimmer pull 1.0\nmuse-glimmer serve\n```\n\n### Prebuilt downloads\n\n"
+        "Run Meta’s Muse models locally.\n\n```sh\npip install --upgrade muse-inference\n"
+        "muse-inference pull glimmer_1_0\nmuse-inference serve\n```\n\n### Prebuilt downloads\n\n"
         "| Platform | Requirements | Download |\n| --- | --- | --- |\n"
         + "\n".join(rows)
-        + f"\n\nThese wheels are identical to [PyPI {manifest['version']}](https://pypi.org/project/muse-glimmer/{manifest['version']}/). "
+        + f"\n\nThese wheels are identical to [PyPI {manifest['version']}](https://pypi.org/project/muse-inference/{manifest['version']}/). "
         "They include the native runtime; no source build is needed. Model weights are downloaded separately.\n\n"
         f"[Build provenance](https://github.com/{repo}/attestations) · "
         f"[Release workflow](https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']})\n\n"

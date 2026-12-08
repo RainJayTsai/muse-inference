@@ -64,10 +64,11 @@ def test_broken_cache_cannot_pass(rows, case, cached):
 
 
 def test_swapped_worker_is_not_the_installed_wheel(tmp_path, monkeypatch):
-    package = tmp_path / "muse_glimmer"
+    package = tmp_path / "muse_inference"
     monkeypatch.setattr(smoke, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True)))
     monkeypatch.setattr(smoke.sysconfig, "get_path", lambda key: str(tmp_path))
     monkeypatch.setattr(smoke.runtime, "__file__", str(package / "runtime.py"))
+    monkeypatch.setattr(smoke.runtime, "native_dir", lambda: package / "_native")
     monkeypatch.setattr(smoke, "version", lambda _: "fixture")
     worker = package / "_native/muse_glimmer_batching_worker"
     wheel = tmp_path / "fixture.whl"
@@ -108,7 +109,7 @@ def test_image_server_mode_and_required_companions(tmp_path, monkeypatch, vision
 
 def test_cuda_default_uses_pulled_model_and_server_defaults(tmp_path, monkeypatch):
     assert smoke.server_command(None, None, 1234) == [
-        smoke.sys.executable, "-I", "-m", "muse_glimmer", "serve", "--port", "1234",
+        smoke.sys.executable, "-I", "-m", "muse_inference", "serve", "--port", "1234",
     ]
     model = tmp_path / "muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda.pte"
     monkeypatch.setattr(smoke.download, "default_model", lambda: SimpleNamespace(path=model))
@@ -156,14 +157,14 @@ def test_trial_logs_every_session_with_a_serial_server(tmp_path, monkeypatch, fa
 
     # All four client calls start together, but HTTPServer handles only one at a time.
     barrier = Barrier(4, timeout=10)
-    chat = smoke.Glimmer.chat
+    chat = smoke.Client.chat
 
     def start_together(self, messages, **options):
         if options.get("session_id") in ("exact", "reencoded", "shared", "changed"):
             barrier.wait()
         return chat(self, messages, **options)
 
-    monkeypatch.setattr(smoke.Glimmer, "chat", start_together)
+    monkeypatch.setattr(smoke.Client, "chat", start_together)
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
