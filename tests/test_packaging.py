@@ -127,8 +127,8 @@ assert resource_path('default_config.toml').resolve().is_relative_to(Path(sys.ar
 assert load_settings({}).port == int(sys.argv[2])
 assert resource_path('models.yaml').resolve().is_relative_to(Path(sys.argv[1]))
 assert resource_path('models.yaml').read_bytes() == (Path(sys.argv[3]) / 'models.yaml').read_bytes()
-for original in (Path(sys.argv[3]) / 'tokenizers/glimmer').iterdir():
-    assert (resource_path('tokenizers/glimmer') / original.name).read_bytes() == original.read_bytes()
+for original in (Path(sys.argv[3]) / 'tokenizers/glimmer_1_0').iterdir():
+    assert (resource_path('tokenizers/glimmer_1_0') / original.name).read_bytes() == original.read_bytes()
 """,
             str(expected_root),
             expected_port,

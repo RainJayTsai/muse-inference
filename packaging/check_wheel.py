@@ -55,9 +55,9 @@ def check_wheel(wheel: Path) -> None:
             "_vendor/llm_server/server.py",
             "default_config.toml",
             "models.yaml",
-            "tokenizers/glimmer/tokenizer.json",
-            "tokenizers/glimmer/tokenizer_config.json",
-            "tokenizers/glimmer/chat_template.jinja",
+            "tokenizers/glimmer_1_0/tokenizer.json",
+            "tokenizers/glimmer_1_0/tokenizer_config.json",
+            "tokenizers/glimmer_1_0/chat_template.jinja",
         ):
             if not archive.getinfo(f"{package}/{name}").file_size:
                 raise ValueError(f"Empty wheel resource: {name}")

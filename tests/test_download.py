@@ -135,7 +135,7 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
     model = hub.snapshot / names[0]
     assert download.default_model() == download.PulledModel(
         path=model, dflash=True, files=source.files, model_id="muse-glimmer-30B",
-        tokenizer="tokenizers/glimmer", worker="muse_glimmer_batching_worker", tool_parser="atem",
+        tokenizer="tokenizers/glimmer_1_0", worker="muse_glimmer_batching_worker", tool_parser="atem",
         reasoning_efforts=["low", "medium", "high"],
     )
 
@@ -203,7 +203,7 @@ def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, mode, vision
     model = hub.snapshot / filenames[0]
     selected = download.PulledModel(
         path=model, dflash=dflash, context=131056 if dflash else None, files=[name.split("/")[-1] for name in filenames],
-        model_id="muse-glimmer-30B", tokenizer="tokenizers/glimmer", worker="muse_glimmer_batching_worker", tool_parser="atem",
+        model_id="muse-glimmer-30B", tokenizer="tokenizers/glimmer_1_0", worker="muse_glimmer_batching_worker", tool_parser="atem",
         reasoning_efforts=["low", "medium", "high"],
     )
     assert download.default_model() == selected

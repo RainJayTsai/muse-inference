@@ -11,7 +11,7 @@ glimmer: glimmer_1_0
 glimmer_1_0:
   serving:
     model_id: muse-glimmer-30B
-    tokenizer: tokenizers/glimmer
+    tokenizer: tokenizers/glimmer_1_0
     worker: muse_glimmer_batching_worker
     tool_parser: atem
     reasoning_efforts: [low, medium, high]

@@ -9,7 +9,7 @@ def test_packaged_tokenizer_encodes_and_renders_chat_without_network(monkeypatch
         raise AssertionError("Packaged tokenizer must not use the network")
 
     monkeypatch.setattr(socket.socket, "connect", no_network)
-    tokenizer = AutoTokenizer.from_pretrained(resource_path("tokenizers/glimmer"), local_files_only=True)
+    tokenizer = AutoTokenizer.from_pretrained(resource_path("tokenizers/glimmer_1_0"), local_files_only=True)
     text = "Hello from Muse Glimmer."
     assert tokenizer.decode(tokenizer.encode(text, add_special_tokens=False)) == text
     prompt = tokenizer.apply_chat_template(
