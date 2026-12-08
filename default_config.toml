@@ -13,7 +13,7 @@
 # Serving profile for an explicit --model path or an older saved selection.
 # Catalog models supply their own API ID and can override these assets.
 model_id = "muse-glimmer-30B"
-tokenizer = "tokenizers/glimmer"
+tokenizer = "tokenizers/glimmer_1_0"
 worker = "muse_glimmer_batching_worker"
 tool_parser = "atem"
 # Agent reasoning controls for a local Glimmer export, in order of preference.
