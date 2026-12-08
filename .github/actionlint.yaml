@@ -1,0 +1,2 @@
+self-hosted-runner:
+  labels: [darwin-arm64, linux-x86_64-cuda-13_2]

@@ -3,6 +3,14 @@ name: Mac wheel
 
 on:
   workflow_call:
+    inputs:
+      hardware-label:
+        description: Optional additional hardware label for the Mac build and tests
+        type: string
+        required: false
+      model-path:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -13,7 +21,9 @@ env:
 jobs:
   build:
     name: Build darwin-arm64
-    runs-on: [self-hosted, macOS, ARM64, "muse-inference-${{ github.run_id }}"]
+    runs-on: &mac-runner >-
+      ${{ fromJSON(inputs.hardware-label && format('["self-hosted","darwin-arm64",{0}]', toJSON(inputs.hardware-label))
+          || '["self-hosted","darwin-arm64"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -27,8 +37,13 @@ jobs:
           python-version: "3.11"
           activate-environment: true
           enable-cache: false
+      - name: Check local Metal smoke model
+        env:
+          MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
+        run: python packaging/smoke_wheel.py --check-model-only --model "$MUSE_INFERENCE_MODEL_PATH"
       - name: Build wheel
         run: |
+          source .github/scripts/native-build-cache.sh
           uv pip install build
           python -m build --wheel
       - name: Record platform artifact
@@ -48,7 +63,7 @@ jobs:
   test:
     name: Test darwin-arm64 (Python ${{ matrix.python }})
     needs: build
-    runs-on: [self-hosted, macOS, ARM64, "muse-inference-${{ github.run_id }}"]
+    runs-on: *mac-runner
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -80,7 +95,9 @@ jobs:
         run: python -m pytest tests -q --junitxml=reports/pytest.xml
       - name: Smoke test the installed wheel with a live model
         if: matrix.python == '3.13'
-        run: python packaging/smoke_wheel.py
+        env:
+          MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
+        run: python packaging/smoke_wheel.py --model "$MUSE_INFERENCE_MODEL_PATH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

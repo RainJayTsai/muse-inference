@@ -23,8 +23,8 @@ def release(tmp_path, monkeypatch):
     (project / ".github").mkdir(parents=True)
     (project / "pyproject.toml").write_text('[project]\nversion = "1.2.0.dev1"\n')
     entries = {
-        "darwin-arm64": {"runner": ["self-hosted", "macOS", "ARM64"], "workflow": "mac_wheel.yml", "wheel_tag": "py3-none-macosx_26_0_arm64", "description": "Metal", "requirements": "macOS 26.2+"},
-        "linux-x86_64-cuda-13_2": {"runner": ["self-hosted", "Linux", "X64", "cuda-13_2"], "workflow": "linux_wheel.yml", "wheel_tag": "py3-none-manylinux_2_28_x86_64", "description": "CUDA fixture", "requirements": "Linux fixture"},
+        "darwin-arm64": {"runner": ["self-hosted", "darwin-arm64"], "workflow": "mac_wheel.yml", "wheel_tag": "py3-none-macosx_26_0_arm64", "description": "Metal", "requirements": "macOS 26.2+"},
+        "linux-x86_64-cuda-13_2": {"runner": ["self-hosted", "linux-x86_64-cuda-13_2"], "workflow": "linux_wheel.yml", "wheel_tag": "py3-none-manylinux_2_28_x86_64", "description": "CUDA fixture", "requirements": "Linux fixture"},
     }
     (project / ".github/release-platforms.json").write_text(json.dumps(entries))
     monkeypatch.setattr(module, "ROOT", project)
@@ -62,11 +62,7 @@ def test_plan_and_collect_all_platforms(release):
     module, artifacts, candidate = release
     module.plan()
     outputs = dict(line.split("=", 1) for line in Path(os.environ["GITHUB_OUTPUT"]).read_text().splitlines())
-    jobs = json.loads(outputs["build"])["include"]
-    assert {j["platform"] for j in jobs} == set(module.platforms())
     assert set(json.loads(outputs["platforms"])) == set(module.platforms())
-    assert all("muse-inference-123" in j["runner"] for j in jobs)
-    assert "cuda-13_2" in next(j["runner"] for j in jobs if j["platform"].startswith("linux"))
     module.collect(artifacts, candidate, False)
     manifest = module.load_bundle(candidate)
     assert len(manifest["wheels"]) == 2
@@ -210,59 +206,12 @@ def test_attestation_failure_blocks_collection(release, monkeypatch):
     assert not candidate.exists()
 
 
-@pytest.mark.parametrize("conflicting", [False, True])
-def test_partial_pypi_retry_preserves_existing_wheel(release, monkeypatch, conflicting):
+def test_corrupt_checksum_file_blocks_release(release, monkeypatch):
     module, artifacts, candidate = release
     module.collect(artifacts, candidate, False)
-    manifest = module.load_bundle(candidate)
-    already, missing = manifest["wheels"]
-    monkeypatch.setattr(module, "attest", lambda *args: None)
-    monkeypatch.setattr(module, "published_files", lambda version: {
-        already["filename"]: {"size": already["size"], "digests": {"sha256": "wrong" if conflicting else already["sha256"]}},
-    })
-    calls = []
-    original = module.command
-
-    def command(*args):
-        if args[0] == "git":
-            return original(*args)
-        calls.append(args)
-        return ""
-
-    monkeypatch.setattr(module, "command", command)
-    if conflicting:
-        with pytest.raises(ValueError, match="different bytes"):
-            module.publish(candidate)
-        assert calls == []
-    else:
-        module.publish(candidate)
-        uploads = [args for args in calls if args[:2] == ("uv", "publish")]
-        assert len(uploads) == 1
-        assert str(candidate / missing["filename"]) in uploads[0]
-        assert all(str(candidate / already["filename"]) not in args for args in calls)
-
-
-def test_downloads_foreign_platform_without_installing_it(release, monkeypatch):
-    module, artifacts, candidate = release
-    module.collect(artifacts, candidate, False)
-    entries = module.load_bundle(candidate)["wheels"]
-    remote = {w["filename"]: {"size": w["size"], "digests": {"sha256": w["sha256"]}, "url": (candidate / w["filename"]).as_uri()} for w in entries}
-    monkeypatch.setattr(module, "published_files", lambda version: remote)
-    original = module.command
-    calls = []
-
-    def command(*args):
-        if args[0] == "git":
-            return original(*args)
-        calls.append(args)
-        return ""
-
-    monkeypatch.setattr(module, "command", command)
-    output = candidate.parent / "published"
-    module.download_published(candidate, output, None)
-    assert module.load_bundle(output) == module.load_bundle(candidate)
-    assert len(calls) == 2
-    assert all(args[1:5] == ("-m", "pypi_attestations", "verify", "pypi") for args in calls)
+    (candidate / "SHA256SUMS").write_text("stale checksum file\n")
+    with pytest.raises(ValueError, match="SHA256SUMS"):
+        module.github_release(candidate)
 
 
 def test_no_publication_from_branch(release, monkeypatch):
@@ -273,7 +222,38 @@ def test_no_publication_from_branch(release, monkeypatch):
     manifest["ref"] = "refs/heads/main"
     (candidate / "release.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="matching version tag"):
-        module.publish(candidate)
+        module.github_release(candidate)
+
+
+def test_release_jobs_use_stable_hardware_labels():
+    import yaml
+
+    platforms = json.loads((ROOT / ".github/release-platforms.json").read_text())
+    coordinator = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
+    standalone = yaml.load((ROOT / ".github/workflows/wheel-linux-cuda.yml").read_text(), Loader=yaml.BaseLoader)
+    for platform, job, key in (("darwin-arm64", "mac", "mac"),
+                               ("linux-x86_64-cuda-13_2", "linux", "cuda")):
+        entry = platforms[platform]
+        required = ["self-hosted", platform]
+        assert entry["runner"] == required
+        source = f"inputs.{key}-hardware-label || vars.MUSE_INFERENCE_{key.upper()}_HARDWARE_LABEL"
+        assert coordinator["jobs"][job]["with"]["hardware-label"] == "${{ " + source + " }}"
+        assert coordinator["on"]["workflow_dispatch"]["inputs"][f"{key}-hardware-label"]["required"] == "false"
+        workflow = yaml.load((ROOT / ".github/workflows" / entry["workflow"]).read_text(), Loader=yaml.BaseLoader)
+        assert workflow["on"]["workflow_call"]["inputs"]["hardware-label"]["required"] == "false"
+        selector = workflow["jobs"]["build"]["runs-on"]
+        assert workflow["jobs"]["test"]["runs-on"] == selector
+        default = json.dumps(required, separators=(",", ":"))
+        assert f"|| '{default}'" in selector
+        assert f"format('{default[:-1]},{{0}}]', toJSON(inputs.hardware-label))" in selector
+        if job == "linux":
+            assert standalone["jobs"]["linux"]["with"]["hardware-label"] == "${{ " + source + " }}"
+        else:
+            for coordinated in coordinator["jobs"].values():
+                if "uses" not in coordinated:
+                    route = coordinated["runs-on"]
+                    assert f"|| '{default}'" in route and f"toJSON({source})" in route
+                    assert route == coordinator["jobs"]["plan"]["runs-on"]
 
 
 def test_workflow_requires_all_tests_before_publish():
@@ -285,24 +265,80 @@ def test_workflow_requires_all_tests_before_publish():
     assert set(jobs["collect"]["needs"]) == {"plan", "mac", "linux"}
     assert "needs.mac.result == 'success'" in jobs["collect"]["if"]
     assert "needs.linux.result == 'success'" in jobs["collect"]["if"]
-    assert jobs["publish"]["needs"] == "collect"
-    # Explicit status checks allow disabled platform ancestors, but require the
-    # immediate gate to succeed. GitHub otherwise skips publication on tags too.
-    for name, dependency in (("publish", "collect"), ("verify-pypi", "publish"), ("github-release", "verify-pypi")):
-        assert "!cancelled()" in jobs[name]["if"]
-        assert f"needs.{dependency}.result == 'success'" in jobs[name]["if"]
-    assert jobs["publish"]["environment"]["name"] == "pypi"
-    assert jobs["github-release"]["needs"] == "verify-pypi"
-    assert "fromJSON(needs.plan.outputs.build)" in jobs["verify-pypi"]["strategy"]["matrix"]
+    assert set(jobs) == {"plan", "mac", "linux", "collect", "github-release", "promote-pypi"}
+    checkbox = workflow["on"]["workflow_dispatch"]["inputs"]["publish-to-pypi"]
+    assert checkbox["type"] == "boolean" and checkbox["default"] == "false"
+    promotion = jobs["promote-pypi"]
+    assert promotion["needs"] == "plan" and promotion["environment"] == "pypi"
+    assert promotion["permissions"]["id-token"] == "write" and promotion["permissions"]["contents"] == "read"
+    for condition in ("github.event_name == 'workflow_dispatch'", "inputs.publish-to-pypi", "startsWith(github.ref, 'refs/tags/v')"):
+        assert condition in promotion["if"]
+    for job in ("mac", "linux", "collect"):
+        assert "!inputs.publish-to-pypi" in jobs[job]["if"]
+    assert not any("promote_pypi.py" in str(job) for name, job in jobs.items() if name != "promote-pypi")
+    publisher = jobs["github-release"]
+    assert publisher["needs"] == "collect" and publisher["environment"] == "github-release"
+    for condition in ("!cancelled()", "needs.collect.result == 'success'", "github.event_name == 'push'", "startsWith(github.ref, 'refs/tags/v')"):
+        assert condition in publisher["if"]
+    assert publisher["permissions"] == {"contents": "write", "attestations": "read"}
+    inputs = [s["with"] for s in publisher["steps"] if s.get("uses", "").startswith("actions/download-artifact@")]
+    assert inputs == [{"name": "release-candidate", "path": "release"}]
+    assert any("python packaging/release.py github release" in s.get("run", "") for s in publisher["steps"])
+    preflight = next(s for s in jobs["plan"]["steps"] if "environments/$RELEASE_ENVIRONMENT" in s.get("run", ""))
+    assert "required_reviewers" in preflight["run"] and "refs/tags/v" in preflight["if"]
     assert jobs["mac"]["uses"] == "./.github/workflows/mac_wheel.yml"
     assert jobs["linux"]["uses"] == "./.github/workflows/linux_wheel.yml"
-    assert "cuda-model-path" in workflow["on"]["workflow_dispatch"]["inputs"]
-    assert jobs["linux"]["with"]["model-path"] == "${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}"
-    linux = yaml.load((ROOT / jobs["linux"]["uses"]).read_text(), Loader=yaml.BaseLoader)
-    assert linux["on"]["workflow_call"]["inputs"]["model-path"]["required"] == "true"
+    for job, backend in (("mac", "metal"), ("linux", "cuda")):
+        key = f"{backend}-model-path"
+        assert key in workflow["on"]["workflow_dispatch"]["inputs"]
+        expected_input = "${{ inputs." + key + " || vars.MUSE_INFERENCE_" + backend.upper() + "_MODEL_PATH }}"
+        assert jobs[job]["with"]["model-path"] == expected_input
+        reusable = yaml.load((ROOT / jobs[job]["uses"]).read_text(), Loader=yaml.BaseLoader)
+        assert reusable["on"]["workflow_call"]["inputs"]["model-path"]["required"] == "true"
+        build_steps = reusable["jobs"]["build"]["steps"]
+        check = next(s for s in build_steps if "--check-model-only" in s.get("run", ""))
+        build = next(s for s in build_steps if "python -m build --wheel" in s.get("run", ""))
+        assert build_steps.index(check) < build_steps.index(build)
+        assert build["run"].splitlines()[0] == "source .github/scripts/native-build-cache.sh"
+        smoke = next(s for s in reusable["jobs"]["test"]["steps"] if "packaging/smoke_wheel.py" in s.get("run", ""))
+        for step in (check, smoke):
+            assert step["env"]["MUSE_INFERENCE_MODEL_PATH"] == "${{ inputs.model-path }}"
+            assert '--model "$MUSE_INFERENCE_MODEL_PATH"' in step["run"]
     mac = yaml.load((ROOT / ".github/workflows/mac_wheel.yml").read_text(), Loader=yaml.BaseLoader)
     assert mac["jobs"]["test"]["needs"] == "build"
     assert mac["jobs"]["test"]["strategy"]["matrix"]["python"] == ["3.11", "3.13"]
+
+
+@pytest.mark.parametrize(("metal", "cuda", "allowed"), [
+    ("/models/Metal copy", "/models/CUDA copy", True), ("", "/models/cuda", False),
+    ("/models/metal", "", False), ("relative/metal", "/cuda", False), ("/metal", "relative/cuda", False),
+])
+def test_release_plan_needs_two_absolute_smoke_paths(metal, cuda, allowed):
+    import yaml
+
+    workflow = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
+    step = next(s for s in workflow["jobs"]["plan"]["steps"] if "METAL_MODEL" in s.get("env", {}))
+    assert "!inputs.publish-to-pypi" in step["if"]
+    result = subprocess.run(["/bin/bash", "-eu", "-c", step["run"]],
+                            env={"METAL_MODEL": metal, "CUDA_MODEL": cuda}, capture_output=True)
+    assert (result.returncode == 0) is allowed
+
+
+@pytest.mark.parametrize(("api_result", "api_exit", "allowed"), [
+    ("true", 0, True), ("false", 0, False), ("", 1, False), ("true", 1, False),
+])
+def test_tag_preflight_requires_configured_reviewers(tmp_path, api_result, api_exit, allowed):
+    import yaml
+
+    workflow = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
+    step = next(s for s in workflow["jobs"]["plan"]["steps"] if "environments/$RELEASE_ENVIRONMENT" in s.get("run", ""))
+    gh = tmp_path / "gh"
+    gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "{api_result}"\nexit {api_exit}\n')
+    gh.chmod(0o755)
+    env = {**os.environ, "PATH": str(tmp_path), "GITHUB_REPOSITORY": "owner/repo",
+           "GITHUB_REF": "refs/tags/v1.2.0.dev1", "RELEASE_ENVIRONMENT": "github-release"}
+    result = subprocess.run(["/bin/bash", "-eu", "-c", step["run"]], env=env, capture_output=True)
+    assert (result.returncode == 0) is allowed
 
 
 def test_published_github_release_is_never_overwritten(release, monkeypatch):
@@ -322,7 +358,7 @@ def test_published_github_release_is_never_overwritten(release, monkeypatch):
         calls.append(args)
         assert args[:3] == ("gh", "release", "download")
         destination = Path(args[-1])
-        for path in candidate.iterdir():
+        for path in [*candidate.glob("*.whl"), candidate / "SHA256SUMS"]:
             shutil.copy2(path, destination / path.name)
         return ""
 
@@ -331,13 +367,17 @@ def test_published_github_release_is_never_overwritten(release, monkeypatch):
     assert len(calls) == 1
 
 
-def test_github_draft_gets_both_wheels_before_publication(release, monkeypatch):
+@pytest.mark.parametrize("existing_draft", [False, True])
+@pytest.mark.parametrize("damage", [None, "missing", "bytes", "checksums"])
+def test_verify_draft_assets_before_publication(release, monkeypatch, existing_draft, damage):
     module, artifacts, candidate = release
     module.collect(artifacts, candidate, False)
+    manifest = module.load_bundle(candidate)
+    wheel = manifest["wheels"][0]["filename"]
     monkeypatch.setattr(module, "attest", lambda *args: None)
-    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(
-        [], 1, "", "release not found",
-    ))
+    existing = subprocess.CompletedProcess([], 0, '{"isDraft": true, "assets": []}', "")
+    absent = subprocess.CompletedProcess([], 1, "", "release not found")
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: existing if existing_draft else absent)
     original = module.command
     calls = []
 
@@ -348,14 +388,30 @@ def test_github_draft_gets_both_wheels_before_publication(release, monkeypatch):
         if "--notes-file" in args:
             notes = Path(args[args.index("--notes-file") + 1]).read_text()
             assert "darwin-arm64" in notes and "linux-x86_64-cuda-13_2" in notes
+            assert "pip install ./muse_inference-*.whl" in notes and "pypi" not in notes.lower()
+        if args[:3] == ("gh", "release", "download"):
+            dest = Path(args[-1])
+            for path in [*candidate.glob("*.whl"), candidate / "SHA256SUMS"]:
+                shutil.copy2(path, dest / path.name)
+            if damage == "missing":
+                (dest / wheel).unlink()
+            elif damage in ("bytes", "checksums"):
+                (dest / (wheel if damage == "bytes" else "SHA256SUMS")).write_bytes(b"bad")
         return ""
 
     monkeypatch.setattr(module, "command", command)
-    module.github_release(candidate)
-    actions = [args[2] for args in calls if args[:2] == ("gh", "release")]
-    assert actions == ["create", "upload", "edit"]
-    create, upload, edit = [args for args in calls if args[:2] == ("gh", "release")]
-    assert "--draft" in create and "--prerelease" in create
+    if damage:
+        with pytest.raises(ValueError, match="asset.*differs"):
+            module.github_release(candidate)
+    else:
+        module.github_release(candidate)
+    actions = [args for args in calls if args[:2] == ("gh", "release")]
+    expected = ([] if existing_draft else ["create"]) + ["upload", "download"] + ([] if damage else ["edit"])
+    assert [args[2] for args in actions] == expected
+    if not existing_draft:
+        assert "--draft" in actions[0] and "--prerelease" in actions[0]
+    upload = next(args for args in actions if args[2] == "upload")
     assert sum("prebuilt wheel" in arg for arg in upload) == 2
     assert str(candidate / "SHA256SUMS") in upload
-    assert "--draft=false" in edit
+    if not damage:
+        assert "--draft=false" in actions[-1]

@@ -1,8 +1,8 @@
 # Releasing muse-inference
 
 One release version and Git tag cover every supported platform. Each platform
-builds and tests on its own machine; the final jobs collect the wheels and
-publish the same bytes to PyPI and GitHub Releases.
+builds and tests on its own machine. The coordinator collects the verified wheels
+and publishes them together on GitHub Releases.
 
 ## Adding a model release
 
@@ -16,7 +16,7 @@ The shipped adapter in `python/src/muse_inference/glimmer.py` uses the pinned Gl
 
 | File | Responsibility |
 | --- | --- |
-| [workflows/wheel.yml](workflows/wheel.yml) | Coordinate platforms, require all tests, collect artifacts, request approval, publish and verify both registries. |
+| [workflows/wheel.yml](workflows/wheel.yml) | Coordinate platform tests, collect verified wheels, and publish the verified GitHub draft after approval. |
 | [workflows/mac_wheel.yml](workflows/mac_wheel.yml) | Build the Mac wheel, check installation on Python 3.11/3.13, run the full suite and a live Metal smoke test. |
 | [workflows/linux_wheel.yml](workflows/linux_wheel.yml) | Build and audit CUDA 13.2 wheels and run installation, full-suite and live GPU tests. |
 | [workflows/wheel-linux-cuda.yml](workflows/wheel-linux-cuda.yml) | Validate Linux independently on a runner with a local CUDA export. |
@@ -28,14 +28,13 @@ builder are in **Linux CUDA** below. Both `darwin-arm64` and
 `linux-x86_64-cuda-13_2` are required. There is no automatic fallback to a
 partial platform set.
 
-Register the `wheel.yml` filename and the `pypi` environment with PyPI as described under **Publish**. Platform workflows are reusable
-`workflow_call` workflows, called from the same commit as the coordinator.
-They do not publish independently.
+Platform workflows are reusable `workflow_call` workflows, called from the
+same commit as the coordinator. They do not publish independently.
 
 The coordinator currently runs on the Mac, including collection/publication.
 Those operations need Python, `gh`, and network access, but no GPU or native
-toolchain. We do not depend on GitHub-hosted machines. Keep all participating
-runners alive through the published-installation checks.
+toolchain. We do not depend on GitHub-hosted machines. Keep the Mac runner
+online until publication finishes.
 
 ## Artifact contract
 
@@ -76,18 +75,50 @@ gh auth refresh --hostname github.com --scopes workflow
 gh auth setup-git
 ```
 
-The runner helper verifies the GitHub runner archive's checksum and registers
-it with a label unique to this workflow run. It supports macOS arm64, Linux
-x86_64 and Linux aarch64. Extra `--label` values declare capabilities; they do
-not install or verify CUDA. Actual GPU validation belongs in the Linux workflow.
-On Linux the helper preserves `CUDA_HOME`, `CUDA_PATH` and `CUDACXX`, adds
-discoverable `nvcc` and `nvidia-smi` directories to `PATH`, and forwards
-`MUSE_INFERENCE_CXX_RUNTIME_DIR` when the build needs a GNU C++ runtime outside
-the compiler's default library directory.
+Register **persistent, repository-scoped** self-hosted runners once. In
+**Settings → Actions → Runners**, add the platform label to each runner and keep
+GitHub's default `self-hosted` label. Hardware labels are optional and separate:
 
-The Mac smoke test pulls model `glimmer_1_0`'s recommended variant (currently DFlash2).
-Allow roughly 20 GB for cached weights and sufficient memory. Smoke tests reuse
-the machine's Hugging Face cache but isolate selection state and use a free port.
+| Runner | Required custom label | Example optional hardware label |
+| --- | --- | --- |
+| Apple silicon / Metal | `darwin-arm64` | `M2` |
+| Linux / CUDA 13.2 | `linux-x86_64-cuda-13_2` | `A100` |
+
+By default the workflows match any runner with the required platform label.
+To narrow a manual run, pass `-f mac-hardware-label=M2` and/or
+`-f cuda-hardware-label=A100`. For a default filter, including on tag pushes,
+set `MUSE_INFERENCE_MAC_HARDWARE_LABEL` or `MUSE_INFERENCE_CUDA_HARDWARE_LABEL`
+in repository Actions variables. A dispatch input overrides the corresponding
+variable; leave both unset for no hardware filter. Use one additional label per
+platform, not a comma-separated list. For example, an M5 labeled `darwin-arm64` is
+eligible when no Mac hardware filter is configured.
+
+For a new runner, use the matching archive and setup instructions from GitHub,
+verify its checksum, and pass `--labels darwin-arm64` or `--labels linux-x86_64-cuda-13_2`
+to `./config.sh` (optionally `darwin-arm64,M2` or `linux-x86_64-cuda-13_2,A100`). For an existing runner, edit its labels in Settings; do not
+register a duplicate. Keep `./run.sh` or the runner service online across
+runs. No dispatch, retry, tag, or promotion needs a new runner label.
+
+Configure the **listener's environment** before starting it: on the M2 set
+`DEVELOPER_DIR` to the full Xcode installation with Metal. On the A100 set
+`CUDA_HOME`/`PATH` for CUDA 13.2, `MUSE_INFERENCE_CXX_RUNTIME_DIR` if the
+system C++ runtime is too old, and `TMPDIR` on an executable volume with space
+for a clean build. Both release workflows set `MUSE_INFERENCE_BUILD_CACHE` to
+a fresh private directory under `TMPDIR` (or `RUNNER_TEMP` when unset) and
+remove it when the build step exits, including on failure. Existing local
+build caches and model weights are not used as cleanup targets. If the runner
+is forcibly killed or loses power, an orphaned `muse-inference-build.*`
+directory can remain; remove it only after confirming no build owns it.
+Keep any required outbound proxy, with both `no_proxy` and `NO_PROXY`
+including `localhost,127.0.0.1,::1`. Labels route jobs; they do not install or
+validate the hardware or toolchain.
+
+The generic installed-wheel smoke on both platforms requires an explicitly
+configured runner-local model; it never pulls a default. Supply an absolute
+`.pte` path or an export directory containing exactly one `.pte`. A CUDA
+export also requires a matching `aoti_cuda_blob.ptd` beside that PTE. Keep
+snapshot filenames intact rather than passing a resolved Hub blob path.
+Use an export compatible with the backend's local-model serving defaults.
 
 ## Linux CUDA
 
@@ -176,7 +207,7 @@ local copy of STB, set `MUSE_INFERENCE_STB_INCLUDE_DIR` during preparation.
 Preparation records the muse-inference source fingerprint and archive checksum.
 Repeat preparation after switching commits or editing the package sources.
 
-This standalone builder targets manylinux 2.28. Coordinated PyPI releases use
+This standalone builder targets manylinux 2.28. Coordinated GitHub releases use
 the manylinux 2.34 wheel from `linux_wheel.yml`.
 
 With the manylinux image preloaded and CUDA 13.2 installed, run
@@ -204,35 +235,33 @@ commands if you override the default.
 Push a review branch containing these workflows, then:
 
 ```sh
-gh workflow run wheel.yml --ref YOUR_BRANCH
+gh workflow run wheel.yml --ref YOUR_BRANCH \
+  -f metal-model-path=/absolute/path/on/mac/metal-export \
+  -f cuda-model-path=/absolute/path/on/linux/cuda-export
 gh run list --workflow wheel.yml --branch YOUR_BRANCH
 python packaging/release_runner.py RUN_ID
 ```
 
 This runs enabled platform builds, full tests, live smoke tests, attestations,
-and collection. A branch run cannot publish. Join that
-**same RUN_ID** on the Linux machine, using its capability label:
-
-```sh
-python packaging/release_runner.py RUN_ID --label cuda-13_2
-```
-
-The CUDA runner requires the 13.2 toolkit, a GCC 12+ runtime, and a GPU
-compatible with the published model. Set proxy variables, including localhost
-exclusions in `no_proxy`, before starting the helper when the network requires them.
+and collection. A branch run cannot publish. Both persistent runners pick up
+their jobs automatically; `release_runner.py RUN_ID` only watches the run.
 
 Validate Linux independently with a local export on the runner host:
 
 ```sh
 gh workflow run wheel-linux-cuda.yml --ref YOUR_BRANCH -f model-path=/absolute/path/to/cuda-export
 gh run list --workflow wheel-linux-cuda.yml --branch YOUR_BRANCH
-python packaging/release_runner.py RUN_ID --label cuda-13_2
+python packaging/release_runner.py RUN_ID
 ```
 
-For coordinated releases, set the repository Actions variable
-`MUSE_INFERENCE_CUDA_MODEL_PATH` to the absolute path of the CUDA export on the
-Linux test runner. Tagged builds use that path. To override it on a manual run
-of `wheel.yml`, pass `-f cuda-model-path=/absolute/path/to/cuda-export`.
+For a tagged release, configure **both** repository Actions variables:
+`MUSE_INFERENCE_METAL_MODEL_PATH` (path on the Mac) and
+`MUSE_INFERENCE_CUDA_MODEL_PATH` (path on the Linux runner). A branch rehearsal
+can supply either path via its dispatch input instead. An absolute path is
+mandatory for each platform; the runner checks the export before compiling.
+PyPI-only promotion does not build or smoke-test, so it needs neither path.
+The separate CUDA image regression still tests the catalog's `pull` and `serve`
+semantics; it never supplies a missing path for the generic wheel smoke.
 
 The Linux workflow builds and attests the wheel, tests installation on Python
 3.11 and 3.13, and runs the live smoke and image tests on Python 3.13. It
@@ -243,16 +272,19 @@ artifact contract.
 
 ## Publish
 
-Before the first release, set up the GitHub repository named in `setup.py` and point the release checkout's `origin` at it. Configure the GitHub `pypi` environment and its reviewer. In PyPI, add a pending trusted publisher for a new project or a trusted publisher for an existing project, using these values.
+Before the first release, a repository administrator must configure the
+`github-release` environment in **Settings → Environments** for
+[`meta-models/muse-inference`](https://github.com/meta-models/muse-inference).
+Add at least one **required reviewer** and save the protection rule. The tagged
+workflow checks that this rule has reviewers during preflight; naming the
+environment in the workflow alone does not enforce approval. A tag push publishes
+only to GitHub Releases; it needs no PyPI account, project or credentials.
+PyPI promotion is a separate, optional step for that same tag (see below).
 
-| Field | Value |
-| --- | --- |
-| Owner | `mergennachin` |
-| Repository | `muse-inference` |
-| Workflow | `wheel.yml` |
-| Environment | `pypi` |
-
-Start with all source and workflow changes committed on `main`. Set the same unused version in `pyproject.toml` and `python/src/muse_inference/__init__.py`. The initial version is `0.1.0.dev0`. After committing any version change, tag the release commit and push it to the configured remote.
+Point the checkout's `origin` at that repository. Start with all source and
+workflow changes committed on `main`. Set the same unused version in
+`pyproject.toml` and `python/src/muse_inference/__init__.py`. Only a pushed
+`v<version>` tag matching the package version can publish:
 
 ```sh
 release_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
@@ -262,24 +294,49 @@ gh run list --workflow wheel.yml --branch "v${release_version}"
 python packaging/release_runner.py RUN_ID
 ```
 
-Start the Linux runner against that same run. Jobs can begin as
-machines become available, but publication waits for all of them. A permanently
-missing runner leaves the release queued rather than silently dropping a platform.
+Keep both runners online. Jobs can begin as machines become available, but
+publication waits for both platforms to pass. A missing runner leaves its job
+queued rather than silently dropping a platform.
 
-When validation succeeds, inspect the artifact summaries and approve the GitHub **pypi** deployment. After upload, each platform downloads its own wheel
-from PyPI, verifies bytes/provenance and tests installation on that platform.
-Only when every platform succeeds does the final job publish a GitHub Release,
-with all wheels, a download table and combined checksums. `.devN` releases are
-marked as prereleases. PyPI's README comes from the tagged repository README.
+After collection, a required reviewer inspects the artifact summaries and
+approves the **github-release** deployment in GitHub. The publishing job stages
+both verified wheels and the combined `SHA256SUMS` on a draft release, then
+downloads all three assets from the draft and compares their SHA-256 hashes
+with the candidate. Only when all three match does it publish the release,
+with a download table in the release notes. `.devN` releases are marked as
+prereleases.
 
-Wait for `Result: success` on the helpers. Each removes its runner registration
-and temporary checkout/build cache. **Ctrl+C on either helper cancels the entire
-shared run.** Registration is temporary, so start helpers again for retries.
-Transient GitHub reads retry with backoff. If status polling remains unavailable,
-the helper keeps its runner online and checks again after 30 seconds; an API
-outage does not cancel active jobs. A permanent monitoring error stops that
-helper without cancelling the shared run; fix authentication/access and restart
-it. An unexpectedly exited runner still cancels the run.
+You can watch from any authenticated checkout with `gh run watch RUN_ID --exit-status`
+(or the `release_runner.py` wrapper). Stopping the watcher does not cancel the
+run or remove either runner. To cancel intentionally, use `gh run cancel RUN_ID`.
+
+## Optional: publish those same wheels to PyPI
+
+Skip this step for a GitHub-only release. A Git tag push has no PyPI opt-in.
+After the GitHub Release exists, a maintainer can open **Actions → Build and
+release wheels → Run workflow**, select that **tag** (not `main`), and check
+**Promote an existing GitHub Release to PyPI**. From the CLI:
+
+```sh
+gh workflow run wheel.yml --ref "v${release_version}" -f publish-to-pypi=true
+gh run list --workflow wheel.yml --branch "v${release_version}" --event workflow_dispatch
+python packaging/release_runner.py PROMOTION_RUN_ID  # Mac coordinator only
+```
+
+Before the first opt-in, configure a separate `pypi` GitHub environment with a
+required reviewer. Configure a PyPI Trusted Publisher (pending publisher for a
+new project) for project `muse-inference`, owner `meta-models`, repository
+`muse-inference`, workflow `wheel.yml`, environment `pypi`. These are **not**
+prerequisites for a GitHub-only release. Use a tag that contains this workflow.
+
+Approve the `pypi` deployment for the promotion run. It verifies the published
+GitHub wheels, checksums and GitHub build attestations against the tag, then
+publishes those bytes without rebuilding or starting a CUDA runner. On retry,
+existing files must be unyanked and match both the GitHub wheel bytes and the
+signing identity of this exact tagged `wheel.yml` workflow. A yanked file or
+provenance mismatch stops the retry before any missing wheel is uploaded.
+The same checks apply to the public files read back after upload. A failed
+promotion does not change the GitHub Release.
 
 ## Failure and retry
 
@@ -289,16 +346,14 @@ gh run rerun RUN_ID --failed
 python packaging/release_runner.py RUN_ID
 ```
 
-Restart the Linux helper too if it is needed. Successful jobs/artifacts are
-reused by `--failed`; do not mix artifacts from different runs or commits.
+Retries reuse successful jobs and artifacts on the same persistent runners;
+do not mix artifacts from different runs or commits.
 Reports remain in `test-results-<platform>-<python>` Actions artifacts. The live
-smoke covers tools, parallel child sessions, prefix reuse, streaming/disconnect
-recovery and multi-turn isolation. Reversed tool results remain an explicit skip
-pending [ExecuTorch #25299](https://github.com/pytorch/executorch/issues/25299).
+smoke covers tools (including reversed parallel results), parallel child sessions,
+prefix reuse, streaming/disconnect recovery and multi-turn isolation.
 
-PyPI cannot atomically publish multiple wheels. A failed upload may leave a
-partial version visible. On retry, we compare every existing file's checksum,
-skip identical files and upload missing ones. Any conflicting bytes stop the
-release; use a new version rather than moving a published tag. GitHub stays a
-draft until all assets are attached. Published GitHub assets are verified on
-retry and never overwritten.
+If draft verification fails, the release stays unpublished. If the release was
+already published, a retry downloads both wheels and `SHA256SUMS` and compares
+their bytes against the candidate without rewriting the release. A mismatch
+fails the retry; use a new version rather than replacing published assets or
+moving a published tag.
