@@ -122,3 +122,95 @@ def test_responses_and_chat_share_one_admission_limit():
             await first
 
     asyncio.run(asyncio.wait_for(check(), 5))
+
+
+def test_convert_enables_reasoning_and_honours_opt_outs():
+    base = {"model": "model", "input": "Hi"}
+    assert responses.convert(base).include_reasoning is True
+    assert responses.convert({**base, "reasoning": {"summary": "none"}}).include_reasoning is False
+    assert responses.convert({**base, "reasoning": {"exclude": True}}).include_reasoning is False
+    assert responses.convert({**base, "reasoning": {"exclude": False}}).include_reasoning is True
+    assert responses.convert({**base, "reasoning": {"summary": "auto"}}).include_reasoning is True
+    assert responses.convert({**base, "reasoning": {"effort": "low"}}).reasoning_effort == "low"
+    with pytest.raises(ValueError, match="reasoning.exclude"):
+        responses.convert({**base, "reasoning": {"exclude": "yes"}})
+    with pytest.raises(ValueError, match="reasoning must be an object"):
+        responses.convert({**base, "reasoning": "high"})
+
+
+def test_convert_carries_reasoning_summary_into_history():
+    request = responses.convert(
+        {
+            "model": "model",
+            "input": [
+                {
+                    "type": "reasoning",
+                    "summary": [
+                        {"type": "summary_text", "text": "plan"},
+                        {"type": "summary_text", "text": "more"},
+                    ],
+                },
+                {"type": "message", "role": "assistant", "content": "Answer"},
+                {"type": "message", "role": "user", "content": "Next"},
+            ],
+        }
+    )
+    assert request.messages[0].reasoning_content == "plan\nmore"
+    assert request.messages[1].reasoning_content is None
+
+
+def test_streamed_reasoning_events():
+    events = asyncio.run(
+        collect(
+            {"choices": [{"delta": {"reasoning_content": "think"}}]},
+            {"choices": [{"delta": {"reasoning_content": "ing"}}]},
+            {"choices": [{"delta": {"content": "Hello"}, "finish_reason": "stop"}]},
+        )
+    )
+    assert [e["type"] for e in events] == [
+        "response.created",
+        "response.in_progress",
+        "response.output_item.added",
+        "response.reasoning_summary_part.added",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_summary_text.delta",
+        "response.output_item.added",
+        "response.content_part.added",
+        "response.output_text.delta",
+        "response.reasoning_summary_text.done",
+        "response.reasoning_summary_part.done",
+        "response.output_item.done",
+        "response.output_text.done",
+        "response.content_part.done",
+        "response.output_item.done",
+        "response.completed",
+    ]
+    assert events[4]["delta"] == "think" and events[5]["delta"] == "ing"
+    assert events[9]["text"] == "thinking"
+    assert events[9]["output_index"] == 0 and events[9]["item_id"] == events[2]["item"]["id"]
+    assert events[-1]["response"]["output"][0] == {
+        "type": "reasoning",
+        "id": events[2]["item"]["id"],
+        "summary": [{"type": "summary_text", "text": "thinking"}],
+        "status": "completed",
+    }
+    assert events[-1]["response"]["output"][1]["content"][0]["text"] == "Hello"
+
+
+def test_completed_response_includes_reasoning_first():
+    response = responses._completed(
+        {
+            "model": "model",
+            "choices": [
+                {
+                    "message": {"reasoning_content": "plan", "content": "Answer"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+        }
+    )
+    assert response["output"][0]["type"] == "reasoning"
+    assert response["output"][0]["summary"] == [{"type": "summary_text", "text": "plan"}]
+    assert response["output"][0]["status"] == "completed"
+    assert response["output"][1]["type"] == "message"

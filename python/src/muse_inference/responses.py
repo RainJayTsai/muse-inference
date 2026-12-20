@@ -109,10 +109,19 @@ def convert(body):
         items = [dict(role="user", content=items)]
     if not isinstance(items, list) or not items:
         raise ValueError("Expected a text string or nonempty input list")
+    pending_reasoning = None
     for item in items:
         kind = item.get("type", "message")
+        if kind == "reasoning":
+            pending_reasoning = _reasoning_text(item) or pending_reasoning
+            continue
         if kind == "message":
-            messages.append(dict(role=item["role"], content=text_parts(item["content"])))
+            message = dict(role=item["role"], content=text_parts(item["content"]))
+            if item["role"] == "assistant" and pending_reasoning:
+                message["reasoning_content"] = pending_reasoning
+            else:
+                pending_reasoning = None
+            messages.append(message)
         elif kind == "function_call":
             call = dict(
                 id=item["call_id"],
@@ -120,21 +129,36 @@ def convert(body):
                 function=dict(name=item["name"], arguments=item["arguments"]),
             )
             if messages and messages[-1].get("tool_calls"):
+                if pending_reasoning:
+                    last = messages[-1]
+                    last["reasoning_content"] = pending_reasoning
+                    pending_reasoning = None
                 messages[-1]["tool_calls"].append(call)
             else:
-                messages.append(dict(role="assistant", content=None, tool_calls=[call]))
+                assistant = dict(role="assistant", content=None, tool_calls=[call])
+                if pending_reasoning:
+                    assistant["reasoning_content"] = pending_reasoning
+                    pending_reasoning = None
+                messages.append(assistant)
         elif kind == "function_call_output":
+            pending_reasoning = None
             messages.append(
                 dict(role="tool", tool_call_id=item["call_id"], content=text_parts(item["output"]))
             )
-        elif kind != "reasoning":
+        else:
             raise ValueError(f"Unsupported input type: {kind}")
 
+    reasoning = body.get("reasoning") or {}
+    if not isinstance(reasoning, dict):
+        raise ValueError("reasoning must be an object")
+    exclude = reasoning.get("exclude")
+    if exclude is not None and type(exclude) is not bool:
+        raise ValueError("reasoning.exclude must be a boolean")
     req = dict(
         model=body["model"],
         messages=messages,
         stream=body.get("stream", False),
-        include_reasoning=False,
+        include_reasoning=not (exclude is True or reasoning.get("summary") == "none"),
     )
     if req["stream"]:
         req["stream_options"] = {"include_usage": True}
@@ -161,7 +185,7 @@ def convert(body):
             req[key] = body[key]
     if body.get("max_output_tokens") is not None:
         req["max_tokens"] = body["max_output_tokens"]
-    req["reasoning_effort"] = (body.get("reasoning") or {}).get("effort")
+    req["reasoning_effort"] = reasoning.get("effort")
     return ChatCompletionRequest.model_validate(req)
 
 
@@ -194,17 +218,42 @@ def _part(text):
     return dict(type="output_text", text=text, annotations=[], logprobs=[])
 
 
+def _reasoning_text(item):
+    summary = item.get("summary")
+    if isinstance(summary, str):
+        return summary or None
+    if not isinstance(summary, list):
+        return None
+    texts = [
+        part["text"]
+        for part in summary
+        if isinstance(part, dict)
+        and part.get("type") in ("summary_text", "text")
+        and part.get("text")
+    ]
+    return "\n".join(texts) or None
+
+
+def _reasoning_item():
+    return dict(type="reasoning", id=uid("rs"), summary=[], status="in_progress")
+
+
+def _summary_part(text):
+    return dict(type="summary_text", text=text)
+
+
 def _message():
     return dict(type="message", id=uid("msg"), role="assistant", content=[], status="in_progress")
 
 
 def _call(tc):
+    function = tc.get("function") or {}
     return dict(
         type="function_call",
         id=uid("fc"),
         status="in_progress",
-        call_id=tc["id"],
-        name=tc["function"]["name"],
+        call_id=tc.get("id") or uid("call"),
+        name=function.get("name") or "",
         arguments="",
     )
 
@@ -223,6 +272,10 @@ def _completed(chat):
     response = _response(chat["model"])
     choice = chat["choices"][0]
     message = choice["message"]
+    if message.get("reasoning_content"):
+        item = _reasoning_item()
+        item["summary"].append(_summary_part(message["reasoning_content"]))
+        response["output"].append(item)
     if message.get("content"):
         item = _message()
         item["content"].append(_part(message["content"]))
@@ -258,6 +311,9 @@ async def _events(source, model):
     yield event("in_progress", response=response)
     output = response["output"]
     msg = None
+    reasoning = None
+    reasoning_pos = None
+    summary = None
     calls = {}
     finish = None
     try:
@@ -278,6 +334,30 @@ async def _events(source, model):
             for choice in chunk.get("choices", []):
                 finish = choice.get("finish_reason") or finish
                 delta = choice.get("delta", {})
+                thought = delta.get("reasoning_content")
+                if thought:
+                    if reasoning is None:
+                        reasoning = _reasoning_item()
+                        reasoning_pos = len(output)
+                        output.append(reasoning)
+                        yield event("output_item.added", output_index=reasoning_pos, item=reasoning)
+                        summary = _summary_part("")
+                        reasoning["summary"].append(summary)
+                        yield event(
+                            "reasoning_summary_part.added",
+                            output_index=reasoning_pos,
+                            item_id=reasoning["id"],
+                            summary_index=0,
+                            part=summary,
+                        )
+                    summary["text"] += thought
+                    yield event(
+                        "reasoning_summary_text.delta",
+                        output_index=reasoning_pos,
+                        item_id=reasoning["id"],
+                        summary_index=0,
+                        delta=thought,
+                    )
                 text = delta.get("content")
                 if text:
                     if msg is None:
@@ -310,7 +390,22 @@ async def _events(source, model):
                         )
         _finish(response, finish)
         for i, item in enumerate(output):
-            if item is msg:
+            if reasoning is not None and item is reasoning:
+                yield event(
+                    "reasoning_summary_text.done",
+                    text=summary["text"],
+                    output_index=i,
+                    item_id=item["id"],
+                    summary_index=0,
+                )
+                yield event(
+                    "reasoning_summary_part.done",
+                    part=summary,
+                    output_index=i,
+                    item_id=item["id"],
+                    summary_index=0,
+                )
+            elif item is msg:
                 yield event("output_text.done", text=part["text"], logprobs=[], **ref)
                 yield event("content_part.done", part=part, **ref)
             else:
