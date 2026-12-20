@@ -669,9 +669,9 @@ def resolve_native_device(settings: Settings, env: dict[str, str] | None = None)
 
 
 def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_sessions: bool):
+    app = _build_chat_app(model, settings, api_dialect=api_dialect, evict_idle_sessions=evict_idle_sessions)
     from .responses import install
 
-    app = _build_chat_app(model, settings, api_dialect=api_dialect, evict_idle_sessions=evict_idle_sessions)
     install(app)
     return app
 
