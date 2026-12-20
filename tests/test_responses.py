@@ -159,6 +159,47 @@ def test_convert_carries_reasoning_summary_into_history():
     assert request.messages[1].reasoning_content is None
 
 
+def test_convert_keeps_one_assistant_turn_with_reasoning_once():
+    request = responses.convert(
+        {
+            "model": "model",
+            "input": [
+                {"role": "user", "content": "Weather?"},
+                {"type": "reasoning", "summary": [{"type": "summary_text", "text": "plan"}]},
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Checking."}],
+                },
+                {"type": "function_call", "call_id": "c1", "name": "weather", "arguments": "{}"},
+                {"type": "function_call", "call_id": "c2", "name": "time", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c1", "output": "Sunny"},
+                {"type": "function_call_output", "call_id": "c2", "output": "Noon"},
+                {"type": "reasoning", "summary": [{"type": "summary_text", "text": "answer"}]},
+                {"type": "message", "role": "assistant", "content": "Sunny at noon."},
+            ],
+        }
+    )
+    roles = [m.role for m in request.messages]
+    assert roles == ["user", "assistant", "tool", "tool", "assistant"]
+    turn = request.messages[1]
+    assert turn.content == "Checking."
+    assert turn.reasoning_content == "plan"
+    assert [c.id for c in turn.tool_calls] == ["c1", "c2"]
+    assert request.messages[4].reasoning_content == "answer"
+    reasoning = [m.reasoning_content for m in request.messages if m.reasoning_content]
+    assert reasoning == ["plan", "answer"]
+
+
+def test_convert_accepts_null_text_format():
+    for text in ({"format": None}, {"format": {"type": "text"}}, {"verbosity": "low"}, None):
+        assert responses.convert({"model": "model", "input": "Hi", "text": text}).messages
+    with pytest.raises(ValueError, match="Structured output"):
+        responses.convert(
+            {"model": "model", "input": "Hi", "text": {"format": {"type": "json_schema"}}}
+        )
+
+
 def test_streamed_reasoning_events():
     events = asyncio.run(
         collect(

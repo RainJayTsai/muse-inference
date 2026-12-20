@@ -95,7 +95,7 @@ def convert(body):
         raise ValueError(
             "Send full input history with store=false. Background responses are unsupported."
         )
-    if (body.get("text") or {}).get("format", {}).get("type", "text") != "text":
+    if ((body.get("text") or {}).get("format") or {}).get("type", "text") != "text":
         raise ValueError("Structured output is not supported")
     if not isinstance(body.get("model"), str) or not body["model"]:
         raise ValueError("model is required")
@@ -119,8 +119,7 @@ def convert(body):
             message = dict(role=item["role"], content=text_parts(item["content"]))
             if item["role"] == "assistant" and pending_reasoning:
                 message["reasoning_content"] = pending_reasoning
-            else:
-                pending_reasoning = None
+            pending_reasoning = None
             messages.append(message)
         elif kind == "function_call":
             call = dict(
@@ -128,18 +127,19 @@ def convert(body):
                 type="function",
                 function=dict(name=item["name"], arguments=item["arguments"]),
             )
-            if messages and messages[-1].get("tool_calls"):
-                if pending_reasoning:
-                    last = messages[-1]
-                    last["reasoning_content"] = pending_reasoning
-                    pending_reasoning = None
-                messages[-1]["tool_calls"].append(call)
+            # One assistant turn may emit reasoning, a message and calls as separate items.
+            if messages and messages[-1]["role"] == "assistant":
+                turn = messages[-1]
+                turn.setdefault("tool_calls", []).append(call)
             else:
-                assistant = dict(role="assistant", content=None, tool_calls=[call])
-                if pending_reasoning:
-                    assistant["reasoning_content"] = pending_reasoning
-                    pending_reasoning = None
-                messages.append(assistant)
+                turn = dict(role="assistant", content=None, tool_calls=[call])
+                messages.append(turn)
+            if pending_reasoning:
+                prior = turn.get("reasoning_content")
+                turn["reasoning_content"] = (
+                    f"{prior}\n{pending_reasoning}" if prior else pending_reasoning
+                )
+                pending_reasoning = None
         elif kind == "function_call_output":
             pending_reasoning = None
             messages.append(
