@@ -1,0 +1,26 @@
+#model = "/models/cuda-int4-text/model.pte"
+#model_id = "glimmer_1_5"
+
+model_id = "muse-glimmer-1.5"
+# Other names clients may use for the same model.
+model_aliases = ["rainjay", "glimmer_1_5"]
+
+host = "0.0.0.0"
+port = 8000
+
+context = 524288
+#context = 262144
+concurrency = 1
+max_queued_requests = 64
+default_reasoning_effort = "low"
+
+default_max_tokens = 32000
+prefix_cache_entries = 1
+kv_storage = "q4_gs32_zpf16"
+
+reasoning_efforts = ["low", "medium", "high", "xhigh"]
+
+[backends.cuda]
+dflash = true
+dflash_n_draft = 15
+helion_kernels = true
