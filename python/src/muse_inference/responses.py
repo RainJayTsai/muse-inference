@@ -60,6 +60,8 @@ def install(app: FastAPI):
                 {"error": {"message": message, "type": "invalid_request_error"}}, 400
             )
 
+        # Streams report the requested name, so resolve an alias before they start.
+        req.model = getattr(app.state, "model_aliases", {}).get(req.model, req.model)
         result = await _chat_response(app, request, req)
         if result.status_code != 200:
             return result

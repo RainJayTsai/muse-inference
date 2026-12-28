@@ -20,6 +20,7 @@ class Settings(BaseModel):
 
     model: str | None = None
     model_id: str
+    model_aliases: list[str] = Field(default_factory=list)
     tokenizer: str
     worker: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
     tool_parser: str

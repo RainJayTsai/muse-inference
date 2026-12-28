@@ -675,6 +675,11 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
     from .responses import install
 
     install(app)
+    if settings.model_aliases:
+        from ._glimmer_chat import list_model_aliases
+
+        app.state.model_aliases = dict.fromkeys(settings.model_aliases, settings.model_id)
+        list_model_aliases(app, settings)
     return app
 
 
@@ -696,19 +701,23 @@ def _build_chat_app(model: Path, settings: Settings, *, api_dialect: str, evict_
     # Keep that exact renderer and normalization only for the bundled 1.0 directory.
     effort = settings.default_reasoning_effort
     if Path(args.hf_tokenizer).resolve() == resource_path("tokenizers/glimmer_1_0").resolve():
-        if effort is None:
+        if effort is None and not settings.model_aliases:
             return serving.build_app_from_args(args, worker_env=worker_env)
         if effort == "xhigh":
             raise ValueError("Glimmer 1.0 does not support default_reasoning_effort=xhigh")
-        from ._glimmer_chat import with_default_effort
+        from ._glimmer_chat import with_default_effort, with_model_aliases
         from ._vendor.glimmer.serve import MuseGlimmerServingChat
 
-        return serving.build_app_from_args(
-            args, chat_factory=with_default_effort(MuseGlimmerServingChat, effort), worker_env=worker_env
-        )
-    from ._glimmer_chat import SelectedTemplate, SelectedTemplateChat, with_default_effort
+        chat = with_model_aliases(with_default_effort(MuseGlimmerServingChat, effort), settings)
+        return serving.build_app_from_args(args, chat_factory=chat, worker_env=worker_env)
+    from ._glimmer_chat import (
+        SelectedTemplate,
+        SelectedTemplateChat,
+        with_default_effort,
+        with_model_aliases,
+    )
 
+    chat = with_model_aliases(with_default_effort(SelectedTemplateChat, effort), settings)
     return serving.build_app_from_args(
-        args, template_factory=SelectedTemplate,
-        chat_factory=with_default_effort(SelectedTemplateChat, effort), worker_env=worker_env
+        args, template_factory=SelectedTemplate, chat_factory=chat, worker_env=worker_env
     )

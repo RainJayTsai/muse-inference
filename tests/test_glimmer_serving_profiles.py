@@ -244,3 +244,21 @@ def test_responses_errors(current, options, status):
     result = current.post("/v1/responses", json=body)
     assert result.status_code == status, result.text
     assert "error" in result.json()
+
+
+@pytest.mark.parametrize("tokenizer", [LEGACY, CURRENT])
+def test_model_aliases(app_for, tokenizer):
+    import json
+
+    with app_for(tokenizer, model_id="main", model_aliases=["other", "main"]) as client:
+        assert [m["id"] for m in client.get("/v1/models").json()["data"]] == ["main", "other"]
+        for name, status in (("main", 200), ("other", 200), ("missing", 404)):
+            chat = post(client, model=name)
+            body = {"model": name, "input": "Hello"}
+            reply = client.post("/v1/responses", json=body)
+            stream = client.post("/v1/responses", json={**body, "stream": True})
+            assert [r.status_code for r in (chat, reply, stream)] == [status] * 3
+            if status == 200:
+                events = [json.loads(x[6:]) for x in stream.text.splitlines() if x.startswith("data: ")]
+                assert chat.json()["model"] == reply.json()["model"] == "main"
+                assert events[0]["response"]["model"] == events[-1]["response"]["model"] == "main"

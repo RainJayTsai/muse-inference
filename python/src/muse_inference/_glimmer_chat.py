@@ -27,6 +27,33 @@ def with_default_effort(chat_class, default):
     return ConfiguredChat
 
 
+def with_model_aliases(chat_class, settings):
+    """Rename an alias before the server's exact model check; replies report the main name."""
+    if not settings.model_aliases:
+        return chat_class
+
+    class AliasedChat(chat_class):
+        async def create(self, req, **kwargs):
+            if req.model in settings.model_aliases:
+                req = req.model_copy(update={"model": settings.model_id})
+            return await super().create(req, **kwargs)
+
+    return AliasedChat
+
+
+def list_model_aliases(app, settings):
+    """Add the aliases to GET /v1/models, for clients that choose from that list."""
+    route = next(route for route in app.router.routes if getattr(route, "path", None) == "/v1/models")
+    app.router.routes.remove(route)
+
+    @app.get("/v1/models", response_model=route.response_model, response_model_exclude_none=True)
+    async def list_models():
+        models = await route.endpoint()
+        names = dict.fromkeys((settings.model_id, *settings.model_aliases))
+        models.data = [models.data[0].model_copy(update={"id": name}) for name in names]
+        return models
+
+
 class SelectedTemplate(MuseGlimmerChatTemplate):
     def __init__(self, tokenizer_dir, **kwargs):
         # Explicit None selects the tokenizer's Jinja instead of the legacy default.
