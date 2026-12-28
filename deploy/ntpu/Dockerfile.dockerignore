@@ -1,4 +1,7 @@
-models/
-before-queue/
-before-reasoning/
-before-responses/
+*
+!python/src/muse_inference/
+!default_config.toml
+!models.yaml
+**/_vendor
+**/_native
+**/__pycache__
